@@ -1,5 +1,9 @@
 // Resets the database and fills it with the fake data in ./seed-data.ts,
 // plus one signed-in user per role. Run with `pnpm db:seed`.
+//
+// `pnpm db:seed --showcase` is for the public demo (production): it only creates the patient
+// login, so no practitioner, staff or admin account with a known password exists there, and it
+// is allowed past the production guard below. It still wipes every table first.
 import { sql } from "drizzle-orm";
 import { hashPassword } from "better-auth/crypto";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -14,13 +18,15 @@ try {
   // No .env file: fall back to whatever is already in the environment.
 }
  
+const showcase = process.argv.includes("--showcase");
+
 const url = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL;
 if (!url) {
   console.error("DATABASE_URL is not set. Copy .env.example to .env first.");
   process.exit(1);
 }
-if (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production") {
-  console.error("Refusing to seed: this wipes every table and must never run against production.");
+if (!showcase && (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production")) {
+  console.error("Refusing to seed production with the full dev logins. Use `pnpm db:seed --showcase` for the public demo.");
   process.exit(1);
 }
 // The check above can't see a laptop whose .env points at a shared database. Wiping
@@ -76,7 +82,9 @@ const seedUsers = [
   { key: "staff", email: "staff@caretrack.test", name: "Morgan Ellis", role: "staff" },
   { key: "admin", email: "admin@caretrack.test", name: "Admin", role: "admin" },
 ] as const;
-/** Every seed user's password. Dev only: this script refuses to run in production. */
+/** Showcase seeds only the patient: it's the one login the public demo hands out. */
+const usersToSeed = showcase ? seedUsers.filter((u) => u.role === "patient") : seedUsers;
+/** Every seed user's password. In showcase mode that is just the public demo patient. */
 const SEED_PASSWORD = "password123";
 
 async function main() {
@@ -95,7 +103,7 @@ async function main() {
     // ---- Users and their logins ----
     const users = await tx
       .insert(schema.users)
-      .values(seedUsers.map(({ email, name, role }) => ({ email, name, role })))
+      .values(usersToSeed.map(({ email, name, role }) => ({ email, name, role })))
       .returning({ id: schema.users.id, role: schema.users.role });
     const userId = Object.fromEntries(users.map((u) => [u.role, u.id])) as Record<string, string>;
     // Same shape Better Auth writes at sign-up: a "credential" account whose accountId is the user id.
@@ -113,7 +121,7 @@ async function main() {
         .returning({ id: schema.clinics.id });
       clinicId.set(c.slug, row.id);
     }
-    await tx.insert(schema.clinicStaff).values({ clinicId: clinicId.get(STAFF_CLINIC_SLUG)!, userId: userId.staff });
+    if (userId.staff) await tx.insert(schema.clinicStaff).values({ clinicId: clinicId.get(STAFF_CLINIC_SLUG)!, userId: userId.staff });
  
     // ---- Practitioners and their hours ----
     const practitionerId = new Map<string, string>();
@@ -121,7 +129,7 @@ async function main() {
       const [row] = await tx
         .insert(schema.practitioners)
         .values({
-          userId: p.slug === PRACTITIONER_SLUG ? userId.practitioner : null,
+          userId: (p.slug === PRACTITIONER_SLUG && userId.practitioner) || null,
           clinicId: p.clinic ? clinicId.get(p.clinic)! : null,
           name: p.name,
           credentials: p.credentials,
@@ -199,10 +207,10 @@ async function main() {
     }
  
     console.log(
-      `Seeded ${users.length} users, ${seed.clinics.length} clinic, ${seed.practitioners.length} practitioners, ` +
+      `Seeded ${users.length} users, ${seed.clinics.length} clinics, ${seed.practitioners.length} practitioners, ` +
         `${seed.patients.length} patients, ${appts.length} appointments.`,
     );
-    console.log("Log in as:", seedUsers.map((u) => `${u.key} → ${u.email}`).join(", "), `(password: ${SEED_PASSWORD})`);
+    console.log("Log in as:", usersToSeed.map((u) => `${u.key} → ${u.email}`).join(", "), `(password: ${SEED_PASSWORD})`);
   });
  
   await pool.end();

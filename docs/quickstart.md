@@ -73,6 +73,21 @@ the already-migrated schema for a minute or two. Write migrations that the previ
 code can survive: add columns as nullable (or with a default) first, and drop or rename
 columns in a later deploy, after no code reads them.
 
+### Showcase data
+
+Production is a public demo of the patient side. Fill it with the showcase seed: clinics and
+practitioners in Toronto, Ottawa and Vancouver, plus one patient login (`patient@caretrack.test` /
+`password123`) that already has upcoming, past and cancelled appointments. It creates **no**
+practitioner, staff or admin logins.
+
+```bash
+DATABASE_URL_UNPOOLED="<production unpooled url>" SEED_CONFIRM_HOST=<that url's host> pnpm db:seed --showcase
+```
+
+This **wipes every table**, including accounts visitors signed up with, so re-run it only to reset
+the demo. Seeded appointment dates count from the day you run it, so re-run it now and then to keep
+the demo patient's "upcoming" list current.
+
 To migrate by hand (e.g. to retry), run from your machine:
 ```bash
 DATABASE_URL_UNPOOLED="<production unpooled url>" pnpm exec drizzle-kit migrate
