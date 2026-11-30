@@ -75,18 +75,23 @@ columns in a later deploy, after no code reads them.
 
 ### Showcase data
 
-Production is a public demo of the patient side. Fill it with the showcase seed: clinics and
-practitioners in Toronto, Ottawa and Vancouver, plus one patient login (`patient@caretrack.test` /
-`password123`) that already has upcoming, past and cancelled appointments. It creates **no**
-practitioner, staff or admin logins.
+Production is a public demo of the patient side. Every production deploy refreshes the demo data
+automatically (`vercel.json` runs `pnpm db:migrate && pnpm db:demo && pnpm build`): 8 clinics and
+25 practitioners across Canada, plus one patient login (`patient@caretrack.test` / `password123`)
+that already has upcoming, past and cancelled appointments. It creates **no** practitioner, staff
+or admin logins. Preview builds skip it.
 
+Demo rows have `is_demo = true` and show a "Demo data" badge next to the practitioner's name.
+The refresh only replaces demo data: demo clinics, practitioners and patients, every appointment
+with a demo practitioner or patient (including ones visitors booked), and the demo patient login.
+Real sign-ups, practitioners and their appointments are left alone. Demo clinics and practitioners
+keep the same ids every time, so links to them keep working. Because appointment dates count
+from the day it runs, redeploying also keeps the demo patient's "upcoming" list current.
+
+To refresh by hand without a deploy:
 ```bash
-DATABASE_URL_UNPOOLED="<production unpooled url>" SEED_CONFIRM_HOST=<that url's host> pnpm db:seed --showcase
+DATABASE_URL_UNPOOLED="<production unpooled url>" SEED_CONFIRM_HOST=<that url's host> pnpm db:demo
 ```
-
-This **wipes every table**, including accounts visitors signed up with, so re-run it only to reset
-the demo. Seeded appointment dates count from the day you run it, so re-run it now and then to keep
-the demo patient's "upcoming" list current.
 
 To migrate by hand (e.g. to retry), run from your machine:
 ```bash

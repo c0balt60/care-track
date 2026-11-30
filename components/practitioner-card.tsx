@@ -3,7 +3,7 @@ import { dayKey, formatDay, formatTime, formatWhen } from "@/lib/dates";
 import { directionsUrl, travelMinutes } from "@/lib/geo";
 import type { SearchResult } from "@/lib/practitioner-search";
 import { MapPinIcon } from "./icons";
-import { Avatar } from "./ui";
+import { Avatar, DemoBadge } from "./ui";
 
 /**
  * Up to 3 time chips for the next open day. Takes one row from
@@ -33,10 +33,11 @@ export function PractitionerCard({ result }: { result: SearchResult }) {
       <div className="flex gap-4">
         <Avatar name={p.name} />
         <div className="min-w-0">
-          <h3 className="text-lg font-semibold">
+          <h3 className="flex flex-wrap items-center gap-x-2 text-lg font-semibold">
             <Link href={`/practitioners/${p.id}`} className="hover:underline">
               {p.name}, {p.credentials}
             </Link>
+            {p.isDemo && <DemoBadge />}
           </h3>
           <p>{p.specialty}</p>
           <p className="mt-0.5 flex items-center gap-1 text-sm text-muted">

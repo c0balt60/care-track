@@ -1,4 +1,4 @@
-// Small shared pieces: Logo, PageHeader, StatusBadge, Avatar, EmptyState, Notice.
+// Small shared pieces: Logo, PageHeader, StatusBadge, DemoBadge, Avatar, EmptyState, Notice.
 import Link from "next/link";
 import type { InputHTMLAttributes, ReactNode } from "react";
 import type { APPOINTMENT_STATUSES } from "@/lib/db/schema";
@@ -40,6 +40,18 @@ const badges: Record<Status, [label: string, className: string]> = {
 export function StatusBadge({ status }: { status: Status }) {
   const [label, className] = badges[status];
   return <span className={`inline-flex shrink-0 rounded-full px-2.5 py-0.5 text-sm font-medium ${className}`}>{label}</span>;
+}
+
+/** Next to a practitioner's name when they're fake showcase data (is_demo, lib/db/seed-data.ts). */
+export function DemoBadge() {
+  return (
+    <span
+      title="Sample practitioner for the CareTrack demo, not a real provider"
+      className="inline-flex shrink-0 rounded-full bg-amber-50 px-2.5 py-0.5 align-middle text-xs font-medium text-amber-800 ring-1 ring-amber-200"
+    >
+      Demo data
+    </span>
+  );
 }
 
 export function Avatar({ name, size = "md" }: { name: string; size?: "md" | "lg" }) {

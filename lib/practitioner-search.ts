@@ -90,6 +90,7 @@ export async function searchPractitioners({
         slotMinutes: practitioners.slotMinutes,
         lat: practitioners.lat,
         lng: practitioners.lng,
+        isDemo: practitioners.isDemo,
       },
       clinic: { name: clinics.name, address: clinics.address, city: clinics.city, lat: clinics.lat, lng: clinics.lng },
     })

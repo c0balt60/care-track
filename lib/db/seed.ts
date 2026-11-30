@@ -1,9 +1,12 @@
 // Resets the database and fills it with the fake data in ./seed-data.ts,
 // plus one signed-in user per role. Run with `pnpm db:seed`.
 //
-// `pnpm db:seed --showcase` is for the public demo (production): it only creates the patient
-// login, so no practitioner, staff or admin account with a known password exists there, and it
-// is allowed past the production guard below. It still wipes every table first.
+// `pnpm db:demo` (= `pnpm db:seed --showcase`) is for the public demo (production). It runs on
+// every production deploy (vercel.json) and only replaces demo data: rows with is_demo = true,
+// every appointment with a demo practitioner or demo patient, and the demo patient login.
+// Real users, practitioners and their appointments are left alone. It creates only the patient
+// login, so no practitioner, staff or admin account with a known password exists there.
+import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { hashPassword } from "better-auth/crypto";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -20,27 +23,45 @@ try {
  
 const showcase = process.argv.includes("--showcase");
 
+// vercel.json runs `pnpm db:demo` on every build. Preview builds have their own database
+// (docs/auth-setup.md#preview-deploys), so only Production gets its demo data refreshed.
+if (showcase && process.env.VERCEL && process.env.VERCEL_ENV !== "production") {
+  console.log(`Skipping the demo refresh: this is a ${process.env.VERCEL_ENV} build, not production.`);
+  process.exit(0);
+}
+
 const url = process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL;
 if (!url) {
   console.error("DATABASE_URL is not set. Copy .env.example to .env first.");
   process.exit(1);
 }
 if (!showcase && (process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production")) {
-  console.error("Refusing to seed production with the full dev logins. Use `pnpm db:seed --showcase` for the public demo.");
+  console.error("Refusing to seed production with the full dev logins. Use `pnpm db:demo` for the public demo.");
   process.exit(1);
 }
-// The check above can't see a laptop whose .env points at a shared database. Wiping
+// The check above can't see a laptop whose .env points at a shared database. Seeding
 // anything but a local one needs its host typed back, so it's never an accident (CMP-3 #41).
+// The production build is the exception: it refreshes the demo there on purpose.
 const host = new URL(url).hostname;
-if (!["localhost", "127.0.0.1", "::1"].includes(host) && process.env.SEED_CONFIRM_HOST !== host) {
+const isProductionBuild = showcase && process.env.VERCEL_ENV === "production";
+if (!isProductionBuild && !["localhost", "127.0.0.1", "::1"].includes(host) && process.env.SEED_CONFIRM_HOST !== host) {
   console.error(
-    `Refusing to seed ${host}: this wipes every table there.\n` +
+    `Refusing to seed ${host}: this deletes data there.\n` +
       `If it really is a throwaway database (like the Neon preview branch), run again with SEED_CONFIRM_HOST=${host}`,
   );
   process.exit(1);
 }
  
 const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The same uuid for the same seed slug every run, so links to a demo clinic or practitioner
+ * (/practitioners/<id>) keep working after each deploy replaces the demo rows.
+ */
+function demoId(kind: string, slug: string) {
+  const h = createHash("sha256").update(`caretrack-demo:${kind}:${slug}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
  
 /** "YYYY-MM-DD" for `days` from today in the given time zone. */
 function dateFromToday(days: number, timeZone: string) {
@@ -92,13 +113,31 @@ async function main() {
   const db = drizzle(pool, { schema });
  
   await db.transaction(async (tx) => {
-    // Start clean so the seed can be re-run any time.
-    await tx.execute(sql`
-      TRUNCATE payments, appointment_events, appointments, availability_exceptions,
-        availability_rules, clinic_staff, practitioners, patients, clinics,
-        sessions, accounts, verifications, users
-      RESTART IDENTITY CASCADE
-    `);
+    if (showcase) {
+      // Remove the previous demo, and nothing else. Appointments go first (payments and
+      // appointments block deleting their practitioner or patient); this includes bookings
+      // visitors made with demo practitioners. Events, hours and clinic staff links cascade.
+      const demoAppointments = sql`
+        SELECT id FROM appointments
+        WHERE practitioner_id IN (SELECT id FROM practitioners WHERE is_demo)
+           OR patient_id IN (SELECT id FROM patients WHERE is_demo)`;
+      await tx.execute(sql`DELETE FROM payments WHERE appointment_id IN (${demoAppointments})`);
+      await tx.execute(sql`DELETE FROM appointments WHERE id IN (${demoAppointments})`);
+      await tx.execute(sql`DELETE FROM practitioners WHERE is_demo`);
+      await tx.execute(sql`DELETE FROM clinics WHERE is_demo`);
+      await tx.execute(sql`DELETE FROM patients WHERE is_demo`);
+      // The shared demo login, so a visitor's changed password or deleted account is undone.
+      // Its sessions and accounts rows cascade.
+      for (const u of usersToSeed) await tx.execute(sql`DELETE FROM users WHERE lower(email) = ${u.email}`);
+    } else {
+      // Start clean so the seed can be re-run any time.
+      await tx.execute(sql`
+        TRUNCATE payments, appointment_events, appointments, availability_exceptions,
+          availability_rules, clinic_staff, practitioners, patients, clinics,
+          sessions, accounts, verifications, users
+        RESTART IDENTITY CASCADE
+      `);
+    }
 
     // ---- Users and their logins ----
     const users = await tx
@@ -117,7 +156,7 @@ async function main() {
     for (const c of seed.clinics) {
       const [row] = await tx
         .insert(schema.clinics)
-        .values({ name: c.name, address: c.address, city: c.city, phone: c.phone, services: c.services, timeZone: c.timeZone, lat: c.lat, lng: c.lng })
+        .values({ id: demoId("clinic", c.slug), isDemo: true, name: c.name, address: c.address, city: c.city, phone: c.phone, services: c.services, timeZone: c.timeZone, lat: c.lat, lng: c.lng })
         .returning({ id: schema.clinics.id });
       clinicId.set(c.slug, row.id);
     }
@@ -129,6 +168,8 @@ async function main() {
       const [row] = await tx
         .insert(schema.practitioners)
         .values({
+          id: demoId("practitioner", p.slug),
+          isDemo: true,
           userId: (p.slug === PRACTITIONER_SLUG && userId.practitioner) || null,
           clinicId: p.clinic ? clinicId.get(p.clinic)! : null,
           name: p.name,
@@ -168,6 +209,7 @@ async function main() {
       const [row] = await tx
         .insert(schema.patients)
         .values({
+          isDemo: true,
           userId: p.slug === PATIENT_SLUG ? userId.patient : null,
           name: p.name,
           dob: p.dob || null,

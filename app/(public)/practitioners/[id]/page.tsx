@@ -4,7 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { InfoIcon, MapPinIcon } from "@/components/icons";
 import { SlotPicker } from "@/components/slot-picker";
-import { Avatar, param } from "@/components/ui";
+import { Avatar, DemoBadge, param } from "@/components/ui";
 import { directionsUrl } from "@/lib/geo";
 import { formatWhen } from "@/lib/dates";
 import { db } from "@/lib/db";
@@ -62,7 +62,10 @@ export default async function PractitionerProfile({ params, searchParams }: Page
         <header className="flex gap-4">
           <Avatar name={p.name} size="lg" />
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{p.name}, {p.credentials}</h1>
+            <h1 className="flex flex-wrap items-center gap-x-3 text-2xl font-semibold tracking-tight">
+              {p.name}, {p.credentials}
+              {p.isDemo && <DemoBadge />}
+            </h1>
             <p className="text-lg">{p.specialty}</p>
             <p className="mt-1 flex items-center gap-1 text-muted">
               <MapPinIcon width={16} height={16} />

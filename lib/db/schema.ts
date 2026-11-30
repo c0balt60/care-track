@@ -137,6 +137,8 @@ export const clinics = pgTable("clinics", {
   /** WGS84 degrees. Null until geocoded (MAP-1 #51). */
   lat: doublePrecision("lat"),
   lng: doublePrecision("lng"),
+  /** Fake showcase data from lib/db/seed-data.ts: shown with a "Demo data" badge, and replaced on each production deploy. */
+  isDemo: boolean("is_demo").notNull().default(false),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -182,6 +184,8 @@ export const practitioners = pgTable(
     /** Solo practices only: a practitioner at a clinic uses the clinic's lat/lng (MAP-1 #51). */
     lat: doublePrecision("lat"),
     lng: doublePrecision("lng"),
+    /** Fake showcase data from lib/db/seed-data.ts: shown with a "Demo data" badge, and replaced on each production deploy. */
+    isDemo: boolean("is_demo").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -207,6 +211,8 @@ export const patients = pgTable(
      * history does, but it's anonymized: name "Deleted patient", no DOB, no phone, no account.
      */
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    /** Fake showcase data from lib/db/seed-data.ts: shown with a "Demo data" badge, and replaced on each production deploy. */
+    isDemo: boolean("is_demo").notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
