@@ -354,7 +354,7 @@ describe("referrals", () => {
     }
     // P2's id, sent with P1's details.
     session.viewer = as.staffX();
-    expect(await createReferralDraft({}, draft(id.p2))).toMatchObject({ error: expect.stringMatching(/doesn't match/), reason: "Hi" });
+    expect(await createReferralDraft({}, draft(id.p2))).toMatchObject({ error: expect.stringMatching(/doesn't match/), values: { reason: "Hi" } });
     // A practitioner who isn't at a clinic any more.
     await db.update(schema.practitioners).set({ clinicId: null }).where(eq(schema.practitioners.id, id.pracA));
     session.viewer = as.pracA();

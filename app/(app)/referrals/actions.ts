@@ -71,13 +71,16 @@ export async function lookupReferralPatient(_prev: ReferralLookupState, form: Fo
   return { ...input.data, matches: await lookupPatients(viewer.userId, input.data.name, input.data.dob) };
 }
 
-/** `reason` comes back with an error, so what they typed isn't lost. */
-export type CreateReferralState = { error?: string; reason?: string };
+/** What was picked and typed comes back with an error: React resets a form after its action runs. */
+export type CreateReferralState = { error?: string; values?: Record<"patientId" | "to" | "urgency" | "reason", string> };
 
 /** Saves a draft for the looked-up patient, then opens it. */
 export async function createReferralDraft(_prev: CreateReferralState, form: FormData): Promise<CreateReferralState> {
-  const typed = form.get("reason");
-  const failed = (error: string) => ({ error, reason: typeof typed === "string" ? typed : undefined });
+  const typed = (field: string) => String(form.get(field) ?? "");
+  const failed = (error: string) => ({
+    error,
+    values: { patientId: typed("patientId"), to: typed("to"), urgency: typed("urgency"), reason: typed("reason") },
+  });
 
   const viewer = await getViewerAs("practitioner", "staff");
   if (!viewer) return failed(referralErrors.no_clinic);
