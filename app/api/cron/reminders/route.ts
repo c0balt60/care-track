@@ -27,12 +27,12 @@ export async function GET(request: Request) {
     }
   }
 
-  const reminders = await step("appointment reminders", () => sendDueReminders());
   // Housekeeping piggybacks on the daily cron (Vercel Hobby allows few): rate_limits doesn't
   // grow forever, and data past its retention period is deleted (#78, lib/retention.ts).
   await step("rate limits", () => pruneRateLimits());
   const purged = await step("retention", () => purgeExpiredData());
-  // Last, so that slow emails here can't use up the function's time before the others have run.
+  // Emails last: a slow email provider can use up the function's time, and the steps above are quick.
+  const reminders = await step("appointment reminders", () => sendDueReminders());
   const referrals = await step("referral reminders", () => sendReferralReminders());
 
   const result = { ...reminders, purged, referrals, failedSteps };

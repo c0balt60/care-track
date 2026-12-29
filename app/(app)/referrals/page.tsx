@@ -62,7 +62,7 @@ export default async function Referrals({ searchParams }: PageProps<"/referrals"
               <Link
                 href={`/referrals?tab=${key}`}
                 aria-current={key === tab ? "page" : undefined}
-                className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 border-transparent px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-ink"
+                className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 -outline-offset-2 border-transparent px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-ink"
               >
                 {tabs[key].label}
                 <span className="rounded-full bg-sand px-1.5 text-xs text-ink">{lists[key].length}</span>

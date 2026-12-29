@@ -35,7 +35,9 @@ export async function sendReferralReminders(now = new Date()): Promise<ReminderR
     .from(referrals)
     // due_at < now is isOverdue() in SQL.
     .where(and(isNull(referrals.reminderSentAt), isNotNull(referrals.nextOwner), lt(referrals.dueAt, now)))
-    .orderBy(asc(referrals.dueAt), asc(referrals.id))
+    // Least recently touched first, not oldest due: a failed attempt updates the row, so referrals
+    // whose emails always fail go to the back instead of filling every batch.
+    .orderBy(asc(referrals.updatedAt), asc(referrals.id))
     .limit(REFERRAL_REMINDER_BATCH);
 
   const run: ReminderRun = { due: due.length, sent: 0, skipped: 0, failed: 0 };
@@ -99,6 +101,8 @@ async function remindClinic(referralId: string, clinicId: string): Promise<"sent
  * The clinic's active staff, or its practitioners with active accounts when it has none. The
  * role is checked too: after an admin changes it, the old link to the clinic can still be there.
  */
+// ponytail: every clinic link counts, but lib/auth.ts signs staff in to their first clinic only.
+// Nothing creates a second link yet; the clinic switcher that adds them settles both.
 async function clinicEmails(clinicId: string): Promise<string[]> {
   const staff = await db
     .select({ email: users.email })
