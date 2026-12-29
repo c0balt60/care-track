@@ -71,7 +71,7 @@ async function build() {
     ["solo", "practitioner"], ["patient1", "patient"], ["patient2", "patient"], ["admin", "admin"],
   ];
   const users = await db.insert(schema.users).values(names.map(([name, role]) => ({ name, role, email: `${name}@test` }))).returning();
-  user = Object.fromEntries(users.map((u) => [u.name, u])) as typeof user;
+  user = Object.fromEntries(users.map((u) => [u.name, u])) as unknown as typeof user;
 
   const clinics = await db
     .insert(schema.clinics)
