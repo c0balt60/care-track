@@ -15,6 +15,7 @@ import type { ReadyViewer } from "./auth";
 import { replaceOld, type Tx } from "./booking";
 import { db } from "./db";
 import { appointmentEvents, appointments, clinics, patients, practitioners } from "./db/schema";
+import { moveReferralLinks } from "./referrals";
 import { isId, optionalText, parse } from "./validation";
 
 /** Longest cancel reason or decline note we keep. */
@@ -165,7 +166,12 @@ export function approve(viewer: ActingViewer, id: string, now = new Date()) {
     auditAction: "appointment.confirm",
     diff: { status: { from: "pending", to: "confirmed" } },
     after: current.rescheduledFromId
-      ? (tx) => replaceOld(tx, current.rescheduledFromId!, viewer.userId, viewer.role, now)
+      ? async (tx) => {
+          const oldId = current.rescheduledFromId!;
+          if (await replaceOld(tx, oldId, viewer.userId, viewer.role, now)) {
+            await moveReferralLinks(tx, oldId, current, viewer.userId, viewer.role, now);
+          }
+        }
       : undefined,
   }));
 }
