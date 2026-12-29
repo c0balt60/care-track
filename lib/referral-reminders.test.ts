@@ -3,11 +3,12 @@
 import { eq } from "drizzle-orm";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cancel, decline } from "./appointments";
 import { db } from "./db";
 import * as schema from "./db/schema";
 import { sendEmail } from "./email";
 import { REFERRAL_REMINDER_BATCH, sendReferralReminders } from "./referral-reminders";
-import { DEMO_DEADLINE_DAYS, statusFields, type ReferralStatus } from "./referral-rules";
+import { DEMO_DEADLINE_DAYS, type ReferralStatus } from "./referral-rules";
 import { moveReferral, relinkReferral, type ClinicViewer } from "./referrals";
 
 vi.mock("./db", async () => {
@@ -226,15 +227,20 @@ describe("when sending fails", () => {
   });
 });
 
-it("reminds about a booking that fell through at its new deadline, and again after a relink", async () => {
-  const a = await appointment("cancelled");
-  // What cancelling the linked appointment does: the old reminder is used up, then a new due time.
-  const id = await referral("booked", { appointmentId: a.id, dueAt: later(5), reminderSentAt: NOW });
-  await db.update(schema.referrals).set(statusFields("booked", "routine", NOW)).where(eq(schema.referrals.id, id));
+it.each([
+  ["cancelled", "confirmed", (id: string) => cancel(staffY, id, "Out sick", NOW)],
+  ["declined", "pending", (id: string) => decline(staffY, id, "", NOW)],
+] as const)("a visit that's %s: reminds at the new deadline, not the old one, and again after a relink", async (_, status, callOff) => {
+  const a = await appointment(status, later(4));
+  // Already claimed, to show that calling the visit off clears it.
+  const id = await referral("booked", { appointmentId: a.id, dueAt: later(20), reminderSentAt: NOW });
+  expect(await callOff(a.id)).toMatchObject({ ok: true });
+  expect(await get(id)).toMatchObject({ dueAt: later(DEMO_DEADLINE_DAYS.booked.routine), reminderSentAt: null });
+
   const first = later(DEMO_DEADLINE_DAYS.booked.routine + 1);
   expect(await sendReferralReminders(NOW)).toEqual(none);
   expect(await sendReferralReminders(first)).toMatchObject({ sent: 1 });
-  expect(await sendReferralReminders(later(30))).toEqual(none);
+  expect(await sendReferralReminders(later(30))).toEqual(none); // the old due time has passed too
 
   const next = await appointment("confirmed", later(6));
   expect(await relinkReferral(staffY, id, next.id, first)).toEqual({ ok: true });
