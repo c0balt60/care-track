@@ -36,7 +36,18 @@ Fill the database with test data. This WIPES local data first.
 pnpm db:seed
 ```
 Seeded logins all use the password `password123`:
-`patient@caretrack.test`, `practitioner@caretrack.test`, `staff@caretrack.test`, `admin@caretrack.test`.
+`patient@caretrack.test`, `practitioner@caretrack.test`, `staff@caretrack.test`, `staff2@caretrack.test`, `admin@caretrack.test`.
+
+The seed includes 200 referrals between the demo clinics, in every status. To try both sides of one:
+`staff@` and `practitioner@` belong to Northside Clinic, `staff2@` to Glebe Family Health, which gets
+many of Northside's referrals. Log in as each in a separate browser or private window.
+
+Reminders for the seeded referrals count as already sent, so the daily cron doesn't email about them.
+Moving a referral gives it a new due time, which gets its own reminder. To try reminder emails right away:
+```bash
+docker compose exec postgres psql -U caretrack -c "UPDATE referrals SET reminder_sent_at = NULL"
+```
+then call the cron route with your `CRON_SECRET` and read the emails in Mailpit.
 
 Run dev
 ```bash
@@ -78,14 +89,16 @@ columns in a later deploy, after no code reads them.
 Production is a public demo of the patient side. Every production deploy refreshes the demo data
 automatically (`vercel.json` runs `pnpm db:migrate && pnpm db:demo && pnpm build`): 8 clinics and
 25 practitioners across Canada, plus one patient login (`patient@caretrack.test` / `password123`)
-that already has upcoming, past and cancelled appointments. It creates **no** practitioner, staff
-or admin logins. Preview builds skip it.
+that already has upcoming, past and cancelled appointments, and 200 referrals between the demo clinics,
+a few of them for that patient. It creates **no** practitioner, staff or admin logins (`staff2@` is
+`pnpm db:seed` only, like the others). Preview builds skip it.
 
 Demo rows have `is_demo = true` and show a "Demo data" badge next to the practitioner's name.
 The refresh only replaces demo data: demo clinics, practitioners and patients, every appointment
-with a demo practitioner or patient (including ones visitors booked), and the demo patient login.
-Real sign-ups, practitioners and their appointments are left alone. Demo clinics and practitioners
-keep the same ids every time, so links to them keep working. Because appointment dates count
+with a demo practitioner or patient (including ones visitors booked), every referral for a demo
+patient or to or from a demo clinic, and the demo patient login.
+Real sign-ups, practitioners and their appointments are left alone. Demo clinics, practitioners and
+referrals keep the same ids every time, so links to them keep working. Because appointment dates count
 from the day it runs, redeploying also keeps the demo patient's "upcoming" list current.
 
 To refresh by hand without a deploy:

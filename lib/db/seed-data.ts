@@ -6,8 +6,10 @@
 //
 // Dates are relative to the day you seed, so the dashboards always have something
 // today, upcoming and past.
-import { addDays, dayKey, toMinutes, zoned } from "../dates";
-import type { APPOINTMENT_STATUSES, ROLES } from "./schema";
+import { addDays, dayKey, daysBetween, toMinutes, zoned } from "../dates";
+import { allowedMoves, DEMO_DEADLINE_DAYS, statusFields, type ReferralSide, type ReferralStatus, type ReferralUrgency } from "../referral-rules";
+import { generateSlots } from "../slots";
+import type { APPOINTMENT_STATUSES, REFERRAL_EVENT_TYPES, ROLES } from "./schema";
 
 type Status = (typeof APPOINTMENT_STATUSES)[number];
 type Role = (typeof ROLES)[number];
@@ -56,6 +58,8 @@ export type SeedAppointment = {
 export const PATIENT_SLUG = "jordan";
 export const PRACTITIONER_SLUG = "rivera";
 export const STAFF_CLINIC_SLUG = "northside";
+/** The second staff login's clinic, so the receiving side of a referral can be tried too. */
+export const RECEIVING_CLINIC_SLUG = "glebe";
 
 const TZ = "America/Toronto";
 
@@ -296,8 +300,8 @@ export const practitioners: SeedPractitioner[] = [
     hours: { 1: [["09:00", "15:00"]], 3: [["09:00", "15:00"]], 5: [["09:00", "15:00"]] },
     exceptions: [],
   },
-  // The practitioners below have no seeded appointments: they're here so the demo has
-  // more cities, specialties and open times to search and book.
+  // The practitioners below only have the few visits that come from seeded referrals: they're
+  // here so the demo has more cities, specialties and open times to search and book.
   {
     slug: "gagnon",
     name: "Dr. Camille Gagnon",
@@ -548,6 +552,19 @@ export const practitioners: SeedPractitioner[] = [
   },
 ];
 
+const FIRST = ["Avery", "Blair", "Casey", "Devon", "Emerson", "Finley", "Harper", "Indigo", "Kendall", "Marlow", "Quinn", "Skyler"];
+const LAST = ["Testwell", "Sampleton", "Fakeley", "Demoson", "Mockford", "Placeholder", "Examplesby", "Fixturely", "Pretendson", "Madeupski"];
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Patients to refer, with no login. 12 and 10 names pair up 60 ways before repeating. The last 12 are children. */
+const ADULTS = 48;
+const referredPatients: SeedPatient[] = Array.from({ length: 60 }, (_, i) => ({
+  slug: `referred-${i}`,
+  name: `${FIRST[i % 12]} ${LAST[i % 10]}`,
+  dob: `${i < ADULTS ? 1948 + ((i * 7) % 56) : 2014 + (i % 8)}-${pad(1 + (i % 12))}-${pad(1 + ((i * 5) % 28))}`,
+  phone: `(437) 555-01${pad(i)}`,
+}));
+
 export const patients: SeedPatient[] = [
   { slug: "jordan", name: "Jordan Lee", dob: "1990-04-12", phone: "(416) 555-0110" },
   { slug: "jamie", name: "Jamie Doe", dob: "1985-09-30", phone: "(416) 555-0123" },
@@ -555,7 +572,21 @@ export const patients: SeedPatient[] = [
   { slug: "bo", name: "Bo Chen", dob: "2001-06-05", phone: "(416) 555-0164" },
   { slug: "carmen", name: "Carmen Diaz", dob: "1995-11-21", phone: "(416) 555-0139" },
   { slug: "riley", name: "Riley Brooks", dob: "1962-03-08", phone: "(416) 555-0171" },
+  ...referredPatients,
 ];
+
+/** A practitioner's weekly hours and date exceptions, shaped like their database rows. */
+export function hoursOf(p: SeedPractitioner, now: Date) {
+  const rules = Object.entries(p.hours).flatMap(([weekday, ranges]) =>
+    (ranges ?? []).map(([startTime, endTime]) => ({ weekday: Number(weekday), startTime, endTime })),
+  );
+  const exceptions = p.exceptions.flatMap((e): { date: string; note: string; startTime: string | null; endTime: string | null }[] => {
+    const base = { date: addDays(dayKey(now, p.timeZone), e.day), note: e.note };
+    // No hours = closed all day, stored as one row with no times.
+    return e.hours.length ? e.hours.map(([startTime, endTime]) => ({ ...base, startTime, endTime })) : [{ ...base, startTime: null, endTime: null }];
+  });
+  return { rules, exceptions };
+}
 
 type Extra = Pick<SeedAppointment, "bookedBy" | "cancelledBy" | "cancelReason" | "declineNote">;
 
@@ -604,5 +635,229 @@ export function appointments(now = new Date()): SeedAppointment[] {
     };
     a.history = history(a, p, now);
     return a;
+  });
+}
+
+// ---------- Referrals (REF-7 #89) ----------
+//
+// 200 of them, built from their position in the list, so every run gives the same referrals
+// with the dates moved to today. Each one is a list of statuses it went through; the times,
+// the linked visit and the current due time are all worked out from that.
+
+export type SeedReferral = {
+  slug: string;
+  patient: string;
+  from: string;
+  to: string;
+  specialty: string;
+  urgency: ReferralUrgency;
+  reason: string;
+  /** status, nextOwner, dueAt and reminderSentAt. */
+  state: Omit<ReturnType<typeof statusFields>, "reminderSentAt"> & { reminderSentAt: Date | null };
+  sentAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  /** The booked visit, for the statuses that have one. */
+  visit: SeedAppointment | null;
+  events: {
+    type: (typeof REFERRAL_EVENT_TYPES)[number];
+    fromStatus: ReferralStatus | null;
+    toStatus: ReferralStatus | null;
+    side: ReferralSide;
+    actorRole: Role;
+    note: string | null;
+    at: Date;
+  }[];
+};
+
+type Scenario = {
+  count: number;
+  /** The statuses after "draft", for the nth referral of this kind. */
+  path: (n: number) => ReferralStatus[];
+  /** Days since the last step. Left out: within the deadline, with every third one overdue. */
+  age?: (n: number) => number;
+  /** What became of the visit, once booked. */
+  visit?: "upcoming" | "done" | "off";
+  /** The demo patient login gets one of these. */
+  jordan?: true;
+};
+
+const TO_BOOKED: ReferralStatus[] = ["sent", "received", "accepted", "booked"];
+const SCENARIOS: Scenario[] = [
+  { count: 12, path: () => [], jordan: true }, // drafts
+  { count: 4, path: () => ["cancelled"], age: (n) => 2 + n * 4 }, // dropped before sending
+  { count: 16, path: () => ["sent"] },
+  { count: 12, path: () => ["sent"], age: (n) => 21 + n * 3, jordan: true }, // lost: sent weeks ago, never received
+  { count: 24, path: () => ["sent", "received"], jordan: true },
+  { count: 18, path: () => ["sent", "received", "needs_info"] },
+  { count: 20, path: () => ["sent", "received", "accepted"] },
+  { count: 20, path: () => TO_BOOKED, visit: "upcoming", age: (n) => 1 + (n % 6), jordan: true },
+  { count: 8, path: () => TO_BOOKED, visit: "done" }, // seen, but nobody has closed it
+  { count: 8, path: () => TO_BOOKED, visit: "off" }, // the appointment fell through
+  { count: 16, path: (n) => (n % 2 ? ["sent", "declined"] : ["sent", "received", "declined"]) },
+  { count: 32, path: () => [...TO_BOOKED, "completed"], visit: "done", age: (n) => 2 + n * 4, jordan: true },
+  { count: 10, path: (n) => (n % 2 ? ["sent", "declined", "cancelled"] : ["sent", "received", "cancelled"]), age: (n) => 2 + n * 6 },
+];
+
+const REASONS: Record<string, string[]> = {
+  "Chiropractic": ["Lower back pain after long days at a desk.", "Stiff neck and headaches for a month."],
+  "Dentistry": ["Tooth pain when chewing on the left side.", "Chipped molar, no swelling."],
+  "Dermatology": ["Mole on the shoulder that has changed colour.", "Eczema that isn't settling with the usual cream.", "Acne that hasn't improved in three months."],
+  "Family medicine": ["Needs a family doctor for ongoing blood pressure checks.", "Moved recently, please take over regular care.", "Tired for several weeks, needs a general check-up."],
+  "Massage therapy": ["Tight shoulders after an old sprain.", "Muscle tension, asked for hands-on treatment."],
+  "Nutrition": ["Would like a meal plan for newly raised blood sugar.", "Wants help eating well while training for a race."],
+  "Optometry": ["Blurry distance vision, last eye exam years ago.", "Dry eyes at the end of the work day."],
+  "Pediatrics": ["Asthma follow-up before the school year.", "Behind on routine vaccines after a move."],
+  "Physical therapy": ["Knee pain on stairs after a fall.", "Rehab after ankle surgery, cleared to start."],
+  "Psychology": ["Trouble sleeping and feeling anxious at work.", "Asked to talk to someone about burnout."],
+  "Sports medicine": ["Shin pain that returns with every run.", "Sprained wrist, still weak after six weeks."],
+  "Women's health": ["Due for routine screening.", "Would like to talk through contraception options."],
+};
+const NOTES: Partial<Record<ReferralStatus, string[]>> = {
+  needs_info: ["Which medicines are they taking now?", "Please send the latest test results.", "How long has this been going on?"],
+  received: ["Added what you asked for. Nothing else has changed.", "Results are in: all normal.", "It started about two months ago."],
+  declined: ["We aren't taking new patients for this until next month.", "This needs a specialist we don't have here.", "Our waiting list is over three months, please try another clinic."],
+};
+const pickFrom = <T,>(list: T[], n: number) => list[n % list.length];
+
+const clinicPractitioners = practitioners.flatMap((p) => (p.clinic ? [{ ...p, clinic: p.clinic }] : []));
+const atClinic = (...slugs: string[]) => clinicPractitioners.filter((p) => slugs.includes(p.clinic));
+const awayFrom = (...slugs: string[]) => clinicPractitioners.filter((p) => !slugs.includes(p.clinic));
+
+/** Who the ith referral is from, and the practitioner it's for. A quarter are sent by the staff login's clinic, a quarter go to it. */
+function route(i: number) {
+  const n = Math.floor(i / 4);
+  if (i % 4 === 0) {
+    // Every other one goes to the second staff login's clinic.
+    const to = n % 2 ? awayFrom(STAFF_CLINIC_SLUG, RECEIVING_CLINIC_SLUG) : atClinic(RECEIVING_CLINIC_SLUG);
+    return { from: STAFF_CLINIC_SLUG, to: pickFrom(to, Math.floor(n / 2)) };
+  }
+  const to = i % 4 === 1 ? pickFrom(atClinic(STAFF_CLINIC_SLUG), n) : pickFrom(awayFrom(STAFF_CLINIC_SLUG), n * 2 + (i % 4));
+  const senders = clinics.filter((c) => c.slug !== STAFF_CLINIC_SLUG && c.slug !== to.clinic);
+  return { from: pickFrom(senders, n + i).slug, to };
+}
+
+/** The referrals and their visits, placed relative to `now`. */
+export function referrals(now = new Date()): SeedReferral[] {
+  const today = dayKey(now, TZ);
+  const nineAm = new Map<number, number>(); // looked up about 1,000 times for some 150 days, and time zones are slow
+  // Office hours on that day, and never in the future. Later days always give later times.
+  const at = (daysAgo: number, i: number) => {
+    if (!nineAm.has(daysAgo)) nineAm.set(daysAgo, zoned(addDays(today, -daysAgo), 9 * 60, TZ).getTime());
+    return new Date(Math.min(nineAm.get(daysAgo)! + ((i * 37) % 420) * 60_000, now.getTime() - 3_600_000));
+  };
+  const daysAgo = (date: Date) => daysBetween(dayKey(date, TZ), today);
+
+  // Taken times, so no practitioner or patient is in two places at once.
+  const taken = appointments(now);
+  /** A free slot inside the practitioner's hours, on the first day that has one from `day` days from today. Everyone works some day each week. */
+  function freeSlot(p: SeedPractitioner, patient: string, day: number, i: number) {
+    for (let d = day; d < day + 7; d++) {
+      const slots = generateSlots({ timeZone: p.timeZone, slotMinutes: p.slotMinutes, ...hoursOf(p, now), from: addDays(dayKey(now, p.timeZone), d), days: 1 });
+      const free = slots.filter((s) => !taken.some((a) => (a.practitioner === p.slug || a.patient === patient) && a.start < s.end && a.end > s.start));
+      if (free.length) return pickFrom(free, i * 5);
+    }
+    throw new Error(`Seed referral ${i}: no free time with ${p.slug}`);
+  }
+
+  const kinds = SCENARIOS.flatMap((s) => Array.from({ length: s.count }, (_, n) => ({ ...s, n })));
+  return kinds.map(({ path, age, visit: outcome, jordan, n }, i) => {
+    const { from, to } = route(i);
+    // 3, 4 and 5 share no factor, so clinics, lateness and urgency mix in every combination.
+    const urgency: ReferralUrgency = i % 5 === 3 ? "urgent" : "routine";
+    const child = to.specialty === "Pediatrics";
+    const patient = jordan && n < 4 && from === STAFF_CLINIC_SLUG ? PATIENT_SLUG : `referred-${child ? ADULTS + (i % (60 - ADULTS)) : i % ADULTS}`;
+
+    const steps: ReferralStatus[] = ["draft", ...path(n)];
+    // Some were sent back with a question first.
+    if (steps.includes("accepted") && i % 7 < 2) steps.splice(steps.indexOf("accepted"), 0, "needs_info", "received");
+    const status = steps[steps.length - 1];
+    const limit = status === "completed" || status === "cancelled" ? 0 : DEMO_DEADLINE_DAYS[status][urgency];
+    let lastAge = age ? age(n) : n % 3 === 2 ? limit + 1 + (n % 10) : n % limit;
+
+    // The visit. When it took place (or fell through) decides when it was booked.
+    let slot: { start: Date; end: Date } | undefined;
+    let bookedAge = lastAge;
+    let offAt: Date | undefined;
+    if (outcome === "done") {
+      // Two days or more before it was closed, or long enough ago for closing it to be overdue.
+      slot = freeSlot(to, patient, -(status === "completed" ? lastAge : limit + n) - 8, i);
+      bookedAge = daysAgo(slot.start) + 4;
+    } else if (outcome) {
+      slot = freeSlot(to, patient, 3 + (n % 7), i);
+      if (outcome === "off") {
+        offAt = at(lastAge, i);
+        bookedAge = lastAge + 2;
+      }
+    }
+    if (status === "booked") lastAge = bookedAge;
+
+    // Dates, from the last step back to the first, each on an earlier day.
+    const ages = [lastAge];
+    for (let k = steps.length - 2; k >= 0; k--) ages.unshift(steps[k] === "booked" ? bookedAge : ages[0] + 1 + ((i + k) % 3));
+    const times = ages.map((a) => at(a, i));
+
+    let visit: SeedAppointment | null = null;
+    if (slot) {
+      const linkedAt = times[steps.indexOf("booked")];
+      const byApproval = to.bookingMode === "approval";
+      const declined = outcome === "off" && byApproval; // a request the practitioner turned down
+      visit = {
+        practitioner: to.slug,
+        patient,
+        ...slot,
+        status: outcome === "upcoming" ? "confirmed" : outcome === "done" ? "completed" : declined ? "declined" : "cancelled",
+        reason: `${to.specialty} referral`,
+        bookedBy: declined ? "patient" : "staff",
+        ...(declined && { declineNote: "Please pick a longer visit for this." }),
+        ...(outcome === "off" && !declined && { cancelledBy: n % 2 ? "patient" : "staff", cancelReason: "That time doesn't work anymore." }),
+        history: [
+          { label: declined ? "Booked" : "Booked by front desk", at: linkedAt },
+          ...(byApproval && !declined ? [{ label: "Confirmed", at: linkedAt }] : []),
+          ...(offAt ? [{ label: declined ? "Declined" : "Cancelled", at: offAt }] : []),
+        ],
+      };
+      taken.push(visit);
+    }
+
+    const events = steps.map((to, k): SeedReferral["events"][number] => {
+      const actorRole = (i + k) % 3 ? "staff" : "practitioner";
+      if (k === 0) return { type: "created", fromStatus: null, toStatus: to, side: "sender", actorRole, note: null, at: times[k] };
+      // Asking the rules who makes this move also means a history they don't allow can't be built.
+      const linked = visit && { status: visit.status, endsAt: visit.end };
+      const move = (["sender", "receiver"] as const)
+        .flatMap((side) => allowedMoves(side, { status: steps[k - 1], appointment: linked }, times[k]))
+        .find((m) => m.to === to);
+      if (!move) throw new Error(`Seed referral ${i}: ${steps[k - 1]} can't become ${to}`);
+      const note = move.noteRequired ? pickFrom(NOTES[to]!, i) : null;
+      return { type: "status_changed", fromStatus: steps[k - 1], toStatus: to, side: move.side, actorRole, note, at: times[k] };
+    });
+    // Only the demo patient has an account to say this from. On the lost one, over a week ago.
+    if (patient === PATIENT_SLUG && status === "sent") {
+      events.push({ type: "not_heard_back", fromStatus: null, toStatus: null, side: "patient", actorRole: "patient", note: null, at: at(9, i) });
+    }
+
+    const last = times[times.length - 1];
+    // The same due time the app would have set. A visit that fell through restarts it (restartBookedDeadline).
+    const state = offAt ? statusFields(status, urgency, offAt) : statusFields(status, urgency, last, visit?.end);
+    return {
+      slug: String(i),
+      patient,
+      from,
+      to: to.clinic,
+      specialty: to.specialty,
+      urgency,
+      reason: pickFrom(REASONS[to.specialty], i),
+      // Reminders count as sent for every seeded due time, including ones still to come. In
+      // production the demo clinics have no accounts to email, but unclaimed rows would still
+      // take up the daily cron's batch and log a line each, and real mail must never go to
+      // @caretrack.test. Acting on a referral sets a new due time, which gets its own reminder.
+      state: { ...state, reminderSentAt: state.dueAt && now },
+      sentAt: times[steps.indexOf("sent")] ?? null,
+      createdAt: times[0],
+      updatedAt: offAt ?? events[events.length - 1].at,
+      visit,
+      events,
+    };
   });
 }
