@@ -30,6 +30,8 @@ export const LIMITS = {
   // Staff patient lookups need an exact name and date of birth. The cap keeps anyone from
   // trying date after date for a name they know (SCH-6 #24).
   patientLookupPerUser: { max: 30, windowSeconds: 15 * 60 },
+  // New referral drafts, so one account can't flood other clinics (REF-3 #85).
+  referralPerUser: { max: 20, windowSeconds: 60 * 60 },
 } as const;
 
 /**

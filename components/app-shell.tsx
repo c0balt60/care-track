@@ -15,16 +15,16 @@ function Nav({ viewer, pending }: { viewer: Viewer; pending: number }) {
     viewer.role === "admin" ? [["Home", "/dashboard"], ["Users", "/admin"], ["Practitioners", "/admin/practitioners"], ["Audit log", "/admin/audit"]]
     // Accounts without their profile row only have the dashboard for now.
     : !hasProfile(viewer) ? [["Home", "/dashboard"]]
-    : viewer.role === "patient" ? [["Home", "/dashboard"], ["Find care", "/search"], ["Appointments", "/appointments"], ["Settings", "/settings"]]
-    : viewer.role === "practitioner" ? [["Today", "/dashboard"], ["Appointments", "/appointments"], ["Availability", "/availability"], ["Settings", "/settings"]]
-    : [["Clinic today", "/dashboard"], ["Book for a patient", "/clinic/book"], ["Appointments", "/appointments"], ["Clinic", "/clinic"], ["Settings", "/settings"]];
+    : viewer.role === "patient" ? [["Home", "/dashboard"], ["Find care", "/search"], ["Appointments", "/appointments"], ["Referrals", "/referrals"], ["Settings", "/settings"]]
+    : viewer.role === "practitioner" ? [["Today", "/dashboard"], ["Appointments", "/appointments"], ["Referrals", "/referrals"], ["Availability", "/availability"], ["Settings", "/settings"]]
+    : [["Clinic today", "/dashboard"], ["Book for a patient", "/clinic/book"], ["Appointments", "/appointments"], ["Referrals", "/referrals"], ["Clinic", "/clinic"], ["Settings", "/settings"]];
 
   return (
     <nav aria-label="Main" className="flex flex-1 flex-col">
       <ul className="space-y-1">
         {items.map(([label, href]) => (
           <li key={href}>
-            <NavLink href={href} prefix={href === "/appointments"}>
+            <NavLink href={href} prefix={href === "/appointments" || href === "/referrals"}>
               {label}
               {href === "/appointments" && viewer.role === "practitioner" && pending > 0 && (
                 <span className="rounded-full bg-amber-50 px-2 text-xs font-semibold text-amber-800">

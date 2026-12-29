@@ -28,14 +28,18 @@ The last group of tests is **positive controls**: the right person *can* do each
 | Cancel | their own | their own | their clinic's | no |
 | Book | for themselves | no | for a patient, with their clinic's practitioners (SCH-6 #24) | no |
 | Reschedule | their own | no | no | no |
-| Look up a patient | no | no | exact full name + date of birth only (SCH-6 #24) | no |
+| Look up a patient | no | only to refer them (REF-3 #85), same exact match | exact full name + date of birth only (SCH-6 #24) | no |
+| See a referral | their own, once sent; no reason or notes | their clinic's: sent, and received once sent | the same as practitioners | none |
+| Create, send, answer, cancel a referral | no | from their clinic | from their clinic | no |
+| Receive, accept, decline, book, complete a referral | no | sent to their clinic | sent to their clinic | no |
+| Say "I haven't heard back" | their own, once a week each | no | no | no |
 | Edit availability | no | their own | no | no |
 | Edit the clinic, remove a practitioner from it | no | no | their own clinic | no |
 | Edit patient details | their own | no | no | no |
 | Change roles, disable accounts, verify practitioners | no | no | no | yes |
 | Delete an account (#78) | their own, with their password | no | no | any, except their own or the last active admin |
 
-The appointment rules live in one pure function, `involves()` and `can()` in [`lib/appointment-rules.ts`](../lib/appointment-rules.ts). Pages and actions both use it, so a hidden button and a refused action can't disagree.
+The appointment rules live in one pure function, `involves()` and `can()` in [`lib/appointment-rules.ts`](../lib/appointment-rules.ts). Pages and actions both use it, so a hidden button and a refused action can't disagree. Referrals work the same way: [`lib/referral-rules.ts`](../lib/referral-rules.ts) says who may make which move, and `sideOf()` in [`lib/referrals.ts`](../lib/referrals.ts) says who is a party.
 
 ## What we tried
 
@@ -58,6 +62,11 @@ The appointment rules live in one pure function, `involves()` and `can()` in [`l
 | P1 deletes their account with P2's `userId` in the form | Only ever their own; with a wrong password, nothing | `deleteMyAccount` takes the user from the session and checks the password against their hash |
 | Staff, practitioner or admin use the patient's "delete my account" | Refused | It only accepts a signed-in patient |
 | A patient, practitioner or staff member calls the admin delete | Sent to login, nothing changed | `deleteAccount` calls `getViewerAs("admin")` first |
+| Y opens or changes a referral X hasn't sent yet | "Not found", the same as an unknown id | `sideOf()` gives the receiving clinic nothing until `sent_at` is set |
+| X or Y makes the other clinic's move on a referral | Refused (`forbidden`) | `allowedMoves()` lists each move with the side that may make it |
+| Patient or admin changes a referral; a clinic says "haven't heard back" for the patient | Sent to login | Each action accepts only its own roles |
+| Staff create a referral with another patient's id | Refused | `patientMatching`, run again inside the transaction |
+| A practitioner without a clinic looks a patient up to refer them | Refused before the lookup | `clinicIdOf()` reads their row; no clinic grants nothing |
 | B removes A's availability exception | Nothing removed | The `DELETE` is scoped to the session's practitioner id |
 | Y-staff remove X's practitioner | Refused (`not-on-team`) | The `UPDATE` requires the practitioner to be on the staff member's clinic |
 | Y-staff edit their clinic with `clinicId` set to X in the form | Only Y changes | The clinic comes from the session; form ids are ignored |
@@ -100,6 +109,7 @@ Tested in `lib/better-auth.test.ts`: "blocks the account endpoints the app doesn
 
 - **Staff can look up any patient, but only by exact full name and date of birth** (SCH-6 #24). Patients aren't tied to one clinic, so this is how a returning patient is found without a duplicate record. Nothing partial comes back, so the list can't be browsed. A match shows only the last 4 phone digits, every patient shown is audited (`patient.lookup`), and lookups are capped at 30 per 15 minutes per staff member, so dates of birth can't be guessed one by one. See [`lib/patient-lookup.ts`](../lib/patient-lookup.ts).
 
+- **Practitioners can look patients up too, but only to refer them** (REF-3 #85). Same exact match, same audit row, and the same counter as the booking lookup, so two forms don't give anyone more guesses. The booking lookup still refuses practitioners. The sending clinic never sees more of the phone number than the lookup shows; the receiving clinic, which has to call the patient, sees it in full.
 - **Unverified practitioners can be opened and booked by direct link.** ADM-2 hides them from listings only; that was a deliberate choice.
 - **Anyone can sign up as a practitioner or staff member, but it grants nothing.** Those accounts have no practitioner or clinic row until one is linked, and `getViewerAs` treats a role without its row as signed out.
 - **Admins can't see appointments or patient details.** Their tools are users, practitioners and the audit log, which holds ids, not health information.
