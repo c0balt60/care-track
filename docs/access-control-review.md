@@ -32,7 +32,7 @@ The last group of tests is **positive controls**: the right person *can* do each
 | See a referral | their own, once sent; no reason or notes | their clinic's: sent, and received once sent | the same as practitioners | none |
 | See the "Needs attention" list and count (REF-5 #87) | no | referrals waiting on their clinic | the same as practitioners | no |
 | Create, send, answer, cancel a referral | no | from their clinic | from their clinic | no |
-| Receive, accept, decline, book, complete a referral | no | sent to their clinic | sent to their clinic | no |
+| Receive, accept, decline, book, complete a referral | no | sent to their clinic; to link the visit they see that patient's upcoming times with any practitioner there | sent to their clinic | no |
 | Say "I haven't heard back" | their own, once a week each | no | no | no |
 | Edit availability | no | their own | no | no |
 | Edit the clinic, remove a practitioner from it | no | no | their own clinic | no |

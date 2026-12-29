@@ -19,7 +19,7 @@ import { audit, type AuditDiff, type Executor } from "./audit";
 import type { ReadyViewer } from "./auth";
 import type { Tx } from "./booking";
 import { db } from "./db";
-import { appointments, clinics, patients, practitioners, referralEvents, referrals, REFERRAL_URGENCIES } from "./db/schema";
+import { appointments, clinics, patients, practitioners, referralEvents, referrals, REFERRAL_URGENCIES, users } from "./db/schema";
 import { dob } from "./patient-details";
 import { patientMatching } from "./patient-lookup";
 import {
@@ -163,7 +163,8 @@ export async function loadReferralFor(viewer: ReferralViewer, id: string, now = 
       patient: { id: patients.id, name: patients.name, dob: patients.dob, phone: patients.phone },
       fromClinic: { name: fromClinics.name, phone: fromClinics.phone, timeZone: fromClinics.timeZone },
       toClinic: { name: toClinics.name, phone: toClinics.phone, timeZone: toClinics.timeZone },
-      appointment: appointments,
+      // Not the whole row: its reason and notes are between the patient and that practitioner.
+      appointment: { id: appointments.id, startsAt: appointments.startsAt, endsAt: appointments.endsAt, status: appointments.status },
       practitioner: { id: practitioners.id, name: practitioners.name, timeZone: practitioners.timeZone },
     })
     .from(referrals)
@@ -447,10 +448,27 @@ export async function moveReferralLinks(
   }
 }
 
+/**
+ * The visit a booked referral was waiting for is off. The receiving clinic has to link another
+ * appointment, so their time to act starts now, not after a visit that won't happen. Runs in
+ * the transaction that cancels or declines the appointment.
+ */
+export async function restartBookedDeadline(tx: Tx, appointmentId: string, now = new Date()) {
+  const linked = await tx
+    .select({ id: referrals.id, urgency: referrals.urgency })
+    .from(referrals)
+    .where(and(eq(referrals.appointmentId, appointmentId), eq(referrals.status, "booked")))
+    .orderBy(asc(referrals.id))
+    .for("update");
+  for (const r of linked) await tx.update(referrals).set(statusFields("booked", r.urgency, now)).where(eq(referrals.id, r.id));
+}
+
 /** A patient says nobody has contacted them. Recorded for both clinics; the status stays as it is. */
 export async function reportNotHeardBack(viewer: ReadyViewer<"patient">, id: string, now = new Date()): Promise<Result> {
   if (!isId(id)) return refused("not_found");
   return db.transaction(async (tx) => {
+    // The user first: account deletion locks them in that order too, so the two can't deadlock.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, viewer.userId)).for("key share");
     // Locked, so two clicks at once take turns and the second sees the first one's event.
     await tx.select({ id: referrals.id }).from(referrals).where(eq(referrals.id, id)).for("update");
     const found = await loadForChange(tx, viewer, id);

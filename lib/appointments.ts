@@ -15,7 +15,7 @@ import type { ReadyViewer } from "./auth";
 import { replaceOld, type Tx } from "./booking";
 import { db } from "./db";
 import { appointmentEvents, appointments, clinics, patients, practitioners } from "./db/schema";
-import { moveReferralLinks } from "./referrals";
+import { moveReferralLinks, restartBookedDeadline } from "./referrals";
 import { isId, optionalText, parse } from "./validation";
 
 /** Longest cancel reason or decline note we keep. */
@@ -168,7 +168,11 @@ export function approve(viewer: ActingViewer, id: string, now = new Date()) {
     after: current.rescheduledFromId
       ? async (tx) => {
           const oldId = current.rescheduledFromId!;
-          if (await replaceOld(tx, oldId, viewer.userId, viewer.role, now)) {
+          await replaceOld(tx, oldId, viewer.userId, viewer.role, now);
+          // Cancelled just now, or while this request waited. If it took place instead, it's
+          // still the visit the referral was for, so the link stays.
+          const [old] = await tx.select({ status: appointments.status }).from(appointments).where(eq(appointments.id, oldId));
+          if (old?.status === "cancelled") {
             await moveReferralLinks(tx, oldId, current, viewer.userId, viewer.role, now);
           }
         }
@@ -186,6 +190,7 @@ export async function decline(viewer: ActingViewer, id: string, noteInput: unkno
     note: note.data,
     auditAction: "appointment.decline",
     diff: { status: { from: "pending", to: "declined" }, ...noteDiff("declineNote", note.data) },
+    after: (tx) => restartBookedDeadline(tx, id, now),
   }));
 }
 
@@ -203,5 +208,6 @@ export async function cancel(viewer: ActingViewer, id: string, reasonInput: unkn
     note: reason.data,
     auditAction: "appointment.cancel",
     diff: { status: { from: current.status, to: "cancelled" }, ...noteDiff("cancelReason", reason.data) },
+    after: (tx) => restartBookedDeadline(tx, id, now),
   }));
 }
