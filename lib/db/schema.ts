@@ -34,6 +34,12 @@ export const APPOINTMENT_STATUSES = ["pending", "confirmed", "declined", "cancel
 export const BOOKING_MODES = ["instant", "approval"] as const;
 export const BOOKED_BY = ["patient", "staff"] as const;
 export const APPOINTMENT_EVENT_TYPES = ["booked", "confirmed", "declined", "cancelled", "completed", "rescheduled"] as const;
+export const REFERRAL_STATUSES = ["draft", "sent", "received", "needs_info", "accepted", "booked", "declined", "completed", "cancelled"] as const;
+export const REFERRAL_URGENCIES = ["routine", "urgent"] as const;
+/** The clinic whose move it is. A finished referral has no owner (null). */
+export const REFERRAL_OWNERS = ["sender", "receiver"] as const;
+export const REFERRAL_SIDES = [...REFERRAL_OWNERS, "patient"] as const;
+export const REFERRAL_EVENT_TYPES = ["created", "status_changed", "appointment_changed", "not_heard_back"] as const;
 export const PAYMENT_STATUSES = ["pending", "succeeded", "failed", "refunded"] as const;
 
 /** Builds `col IN ('a', 'b')` for a check constraint. */
@@ -350,6 +356,92 @@ export const appointmentEvents = pgTable(
   ],
 );
  
+// ---------- Referrals ----------
+
+/**
+ * One clinic asking another to see a patient (REF-1 #83). Who may do what is in
+ * lib/referral-rules.ts; every status change goes through lib/referrals.ts.
+ */
+export const referrals = pgTable(
+  "referrals",
+  {
+    id: id(),
+    patientId: uuid("patient_id")
+      .notNull()
+      .references(() => patients.id, { onDelete: "restrict" }),
+    fromClinicId: uuid("from_clinic_id")
+      .notNull()
+      .references(() => clinics.id, { onDelete: "restrict" }),
+    toClinicId: uuid("to_clinic_id")
+      .notNull()
+      .references(() => clinics.id, { onDelete: "restrict" }),
+    specialty: text("specialty").notNull(),
+    urgency: text("urgency", { enum: REFERRAL_URGENCIES }).notNull().default("routine"),
+    /** Written by the sending clinic for the receiving one. Blanked when the patient's account is deleted. */
+    reason: text("reason").notNull(),
+    status: text("status", { enum: REFERRAL_STATUSES }).notNull().default("draft"),
+    nextOwner: text("next_owner", { enum: REFERRAL_OWNERS }).default("sender"),
+    /** When the next owner should have acted. "Overdue" is worked out from this, never stored. */
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    /**
+     * The booked visit. Retention and the demo refresh delete appointments, so this can go
+     * back to null on a booked referral. That's why no CHECK ties it to the status.
+     */
+    appointmentId: uuid("appointment_id").references(() => appointments.id, { onDelete: "set null" }),
+    /** Claims the overdue reminder for the current due_at. Cleared whenever due_at is set. */
+    reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
+    /** Null until sent. Only the sending clinic may see a referral that was never sent. */
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("referrals_patient_idx").on(t.patientId),
+    index("referrals_from_clinic_idx").on(t.fromClinicId),
+    index("referrals_to_clinic_idx").on(t.toClinicId),
+    index("referrals_appointment_idx").on(t.appointmentId),
+    check("referrals_clinics_differ_check", sql`${t.fromClinicId} <> ${t.toClinicId}`),
+    check("referrals_urgency_check", oneOf("urgency", REFERRAL_URGENCIES)),
+    check("referrals_status_check", oneOf("status", REFERRAL_STATUSES)),
+    check("referrals_next_owner_check", sql`next_owner IS NULL OR ${oneOf("next_owner", REFERRAL_OWNERS)}`),
+  ],
+);
+
+/**
+ * The referral's timeline. Append-only by convention, like appointment_events: no trigger,
+ * because deleting a user must be able to null actor_user_id. The one edit the app makes is
+ * blanking notes when the patient's account is deleted (lib/account-deletion.ts).
+ */
+export const referralEvents = pgTable(
+  "referral_events",
+  {
+    id: id(),
+    referralId: uuid("referral_id")
+      .notNull()
+      .references(() => referrals.id, { onDelete: "cascade" }),
+    type: text("type", { enum: REFERRAL_EVENT_TYPES }).notNull(),
+    /** Set when the event changed the status. */
+    fromStatus: text("from_status", { enum: REFERRAL_STATUSES }),
+    toStatus: text("to_status", { enum: REFERRAL_STATUSES }),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    actorRole: text("actor_role", { enum: ROLES }),
+    /** Which party acted. */
+    side: text("side", { enum: REFERRAL_SIDES }),
+    note: text("note"),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    /** Insertion order, for events sharing the same `at` (see appointment_events). */
+    seq: bigint("seq", { mode: "number" }).notNull().generatedAlwaysAsIdentity(),
+  },
+  (t) => [
+    index("referral_events_referral_idx").on(t.referralId, t.at),
+    check("referral_events_type_check", oneOf("type", REFERRAL_EVENT_TYPES)),
+    check("referral_events_from_status_check", sql`from_status IS NULL OR ${oneOf("from_status", REFERRAL_STATUSES)}`),
+    check("referral_events_to_status_check", sql`to_status IS NULL OR ${oneOf("to_status", REFERRAL_STATUSES)}`),
+    check("referral_events_actor_role_check", sql`actor_role IS NULL OR ${oneOf("actor_role", ROLES)}`),
+    check("referral_events_side_check", sql`side IS NULL OR ${oneOf("side", REFERRAL_SIDES)}`),
+  ],
+);
+
 // ---------- Payments ----------
  
 export const payments = pgTable(

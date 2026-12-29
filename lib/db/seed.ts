@@ -3,7 +3,8 @@
 //
 // `pnpm db:demo` (= `pnpm db:seed --showcase`) is for the public demo (production). It runs on
 // every production deploy (vercel.json) and only replaces demo data: rows with is_demo = true,
-// every appointment with a demo practitioner or demo patient, and the demo patient login.
+// every appointment with a demo practitioner or demo patient, every referral for a demo patient
+// or to or from a demo clinic, and the demo patient login.
 // Real users, practitioners and their appointments are left alone. It creates only the patient
 // login, so no practitioner, staff or admin account with a known password exists there.
 import { createHash } from "node:crypto";
@@ -121,6 +122,12 @@ async function main() {
         SELECT id FROM appointments
         WHERE practitioner_id IN (SELECT id FROM practitioners WHERE is_demo)
            OR patient_id IN (SELECT id FROM patients WHERE is_demo)`;
+      // Referrals block deleting their patient and both clinics, so they go before those.
+      await tx.execute(sql`
+        DELETE FROM referrals
+        WHERE patient_id IN (SELECT id FROM patients WHERE is_demo)
+           OR from_clinic_id IN (SELECT id FROM clinics WHERE is_demo)
+           OR to_clinic_id IN (SELECT id FROM clinics WHERE is_demo)`);
       await tx.execute(sql`DELETE FROM payments WHERE appointment_id IN (${demoAppointments})`);
       await tx.execute(sql`DELETE FROM appointments WHERE id IN (${demoAppointments})`);
       await tx.execute(sql`DELETE FROM practitioners WHERE is_demo`);
@@ -132,7 +139,7 @@ async function main() {
     } else {
       // Start clean so the seed can be re-run any time.
       await tx.execute(sql`
-        TRUNCATE payments, appointment_events, appointments, availability_exceptions,
+        TRUNCATE referral_events, referrals, payments, appointment_events, appointments, availability_exceptions,
           availability_rules, clinic_staff, practitioners, patients, clinics,
           sessions, accounts, verifications, users
         RESTART IDENTITY CASCADE

@@ -22,7 +22,7 @@ Re-run the automated parts with `pnpm exec vitest run`. The manual checks are at
 | A logged error never carries the data it failed on | **Fixed** | See below. `safeError` in [`lib/logger.ts`](../lib/logger.ts); tests under "logged errors" in `lib/logger.test.ts` |
 | Email and reminder modules log ids and counts only, and mask addresses in error text | Pass | `log.*` calls in [`lib/email.ts`](../lib/email.ts), [`lib/appointment-emails.ts`](../lib/appointment-emails.ts) and [`lib/appointment-reminders.ts`](../lib/appointment-reminders.ts), which use `scrub()` |
 | The cron route returns and logs counts only | Pass | [`app/api/cron/reminders/route.ts`](../app/api/cron/reminders/route.ts) |
-| The audit log records *that* patient details changed, not the values; free-text notes are logged as `[redacted]` | Pass | `redactedDiff` in [`lib/audit.ts`](../lib/audit.ts); `noteDiff` in [`lib/appointments.ts`](../lib/appointments.ts); tests in [`lib/audit.test.ts`](../lib/audit.test.ts) |
+| The audit log records *that* patient details changed, not the values; free-text notes are logged as `[redacted]` | Pass | `redactedDiff` in [`lib/audit.ts`](../lib/audit.ts); `noteDiff` in [`lib/appointments.ts`](../lib/appointments.ts); referral reasons and notes the same way in [`lib/referrals.ts`](../lib/referrals.ts); tests in [`lib/audit.test.ts`](../lib/audit.test.ts) |
 
 **What was fixed.** Sign-up and log-in log failures with `logger.error({ err })`. Errors carry row values in two places a redact path can't reach:
 - Drizzle puts a failed query's **parameters in the message**: `Failed query: insert into "patients" ... params: Jordan Lee,1990-04-12,(518) 555-0110`.
@@ -44,7 +44,7 @@ So a failed sign-up would have logged the new patient's name, date of birth and 
 |---|---|---|
 | Errors and notices travel as short codes (`?error=reason`), never as text the user typed | Pass | Every `redirect()` in `app/` interpolates a code, a status or an id; the pages show only known keys (`noticeText()` in [`components/ui.tsx`](../components/ui.tsx)) |
 | Visit reasons, cancel reasons and decline notes are sent in POST bodies | Pass | The booking, cancel and decline forms are server actions |
-| The front desk's patient lookup (name + date of birth) never reaches the URL | Pass | Both staff actions use `useActionState`, so the details travel in the POST body and come back as state ([`app/(app)/book/[slotId]/staff-booking.tsx`](../app/(app)/book/[slotId]/staff-booking.tsx)) |
+| The front desk's patient lookup (name + date of birth) never reaches the URL | Pass | Both staff actions use `useActionState`, so the details travel in the POST body and come back as state ([`app/(app)/book/[slotId]/staff-booking.tsx`](../app/(app)/book/[slotId]/staff-booking.tsx)). The new-referral form does the same ([`app/(app)/referrals/new/new-referral.tsx`](../app/(app)/referrals/new/new-referral.tsx)) |
 | Record ids in URLs are random UUIDs, so they reveal nothing | Pass | `id()` columns in [`lib/db/schema.ts`](../lib/db/schema.ts) |
 | Admin searches put a user's name or email in the URL (`/admin?q=`, `/admin/audit?actor=`), and URLs appear in Vercel's request logs | Accepted | Admin-only pages; the app holds fake data only. If it ever held real data, these two forms should POST. |
 
@@ -68,6 +68,7 @@ How long each kind of data is kept. The periods live in `RETENTION` in [`lib/ret
 | Data | Kept for | How it's removed |
 |---|---|---|
 | Appointments and their history | 6 years after the appointment ended (the HIPAA documentation rule) | Deleted by the daily cron. Appointments with a payment are kept: financial records follow their own rules. |
+| Closed referrals (completed or cancelled) and their history | 6 years after their last event, the same rule as appointments | Deleted by the daily cron. Open ones, including declined, are kept: they're still someone's job. |
 | Audit log | 6 years after the row was written | Deleted by the daily cron. The append-only trigger allows deleting only rows older than 6 years, and never allows updates. |
 | Patient record (name, date of birth, phone) | While the account exists | Anonymized when the account is deleted. The row stays so the appointment history does. |
 | Login (email, password hash) | While the account exists | Deleted with the account. |
@@ -81,7 +82,7 @@ How long each kind of data is kept. The periods live in `RETENTION` in [`lib/ret
 |---|---|---|
 | A patient can delete their own account | Pass (#78) | Settings, "Delete account". Needs their password and counts against the log-in rate limit. `deleteOwnAccount` in [`lib/account-deletion.ts`](../lib/account-deletion.ts); tests in [`lib/account-deletion.test.ts`](../lib/account-deletion.test.ts) |
 | An admin can delete any account on request | Pass (#78) | "Delete" on `/admin`; can't delete yourself or the last active admin. `deleteUser` in [`lib/admin-users.ts`](../lib/admin-users.ts) |
-| Deleting removes everything that identifies the person, and keeps the records the clinic needs | Pass (#78) | Login, sessions and password hash deleted. Patient row anonymized ("Deleted patient", no date of birth, no phone). Upcoming appointments cancelled, past ones kept. Test "deletes the login, anonymizes the patient…" also checks the audit trail holds no name, email or phone. |
+| Deleting removes everything that identifies the person, and keeps the records the clinic needs | Pass (#78) | Login, sessions and password hash deleted. Patient row anonymized ("Deleted patient", no date of birth, no phone). Upcoming appointments cancelled, past ones kept. Open referrals cancelled, and the reason and notes blanked on all their referrals. Test "deletes the login, anonymizes the patient…" also checks the audit trail holds no name, email or phone. |
 | An admin can shut an account off at once: signed out everywhere, can't sign in | Pass | `disableUser` in [`lib/admin-users.ts`](../lib/admin-users.ts), with tests |
 | The audit trail survives: append-only within the retention period, and keeps the actor's id after their account is gone | Pass | Trigger in [`drizzle/0012_account_deletion_retention.sql`](../drizzle/0012_account_deletion_retention.sql); tests in `lib/audit.test.ts` and [`lib/retention.test.ts`](../lib/retention.test.ts) |
 | Appointment history can't be lost by deleting a patient or practitioner by accident | Pass | `onDelete: "restrict"` on `appointments.patient_id` and `practitioner_id` |
