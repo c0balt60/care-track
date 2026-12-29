@@ -15,8 +15,8 @@
     "email:test": "tsx --env-file=.env lib/send-test-email.ts"
   },
   "dependencies": {
-    "@better-auth/drizzle-adapter": "^1.7.14",
-    "better-auth": "^1.7.14",
+    "@better-auth/drizzle-adapter": "^1.7.32",
+    "better-auth": "^1.7.32",
     "drizzle-orm": "^0.45.4",
     "leaflet": "^1.9.4",
     "next": "16.4.6",
