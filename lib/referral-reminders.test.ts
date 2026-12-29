@@ -88,6 +88,7 @@ beforeEach(async () => {
   await db.delete(schema.appointments);
   await db.update(schema.users).set({ disabledAt: null });
   await db.update(schema.users).set({ role: "staff" }).where(eq(schema.users.email, "y1@test"));
+  await db.update(schema.users).set({ role: "practitioner" }).where(eq(schema.users.email, "dr-y@test"));
   sendEmailMock.mockReset();
 });
 
@@ -145,6 +146,14 @@ describe("who is reminded, and when", () => {
     await referral("sent");
     await sendReferralReminders(NOW);
     expect(recipients()).toEqual(["dr-y@test"]); // no staff left, so the practitioner
+  });
+
+  it("leaves out someone who isn't a practitioner anymore", async () => {
+    await disable("y1@test");
+    await db.update(schema.users).set({ role: "patient" }).where(eq(schema.users.email, "dr-y@test"));
+    await referral("sent");
+    expect(await sendReferralReminders(NOW)).toEqual({ due: 1, sent: 0, skipped: 1, failed: 0 });
+    expect(sendEmailMock).not.toHaveBeenCalled();
   });
 
   it("with nobody to email, skips it for good without failing", async () => {
@@ -272,5 +281,15 @@ describe("the batch limit", () => {
     await many(REFERRAL_REMINDER_BATCH + 1);
     expect(await sendReferralReminders(NOW)).toMatchObject({ due: REFERRAL_REMINDER_BATCH, sent: REFERRAL_REMINDER_BATCH });
     expect(await sendReferralReminders(NOW)).toMatchObject({ due: 1, sent: 1 });
+  });
+
+  it("doesn't let referrals whose emails always fail keep the others out", async () => {
+    await many(REFERRAL_REMINDER_BATCH); // to Y, whose address is rejected
+    await referral("declined", { dueAt: later(-0.5) }); // X's turn, and due later than all of them
+    sendEmailMock.mockImplementation(async ({ to }) => {
+      if (to === "y1@test") throw new Error("rejected");
+    });
+    expect(await sendReferralReminders(NOW)).toMatchObject({ sent: 0, failed: REFERRAL_REMINDER_BATCH });
+    expect(await sendReferralReminders(later(1))).toMatchObject({ sent: 1 });
   });
 });

@@ -59,7 +59,7 @@ export default async function Appointments({ searchParams }: PageProps<"/appoint
                 <Link
                   href={`/appointments?status=${key}${keep}`}
                   aria-current={key === status ? "page" : undefined}
-                  className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 border-transparent px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-ink"
+                  className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 -outline-offset-2 border-transparent px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-ink"
                 >
                   {t.label}
                   <span className="rounded-full bg-sand px-1.5 text-xs text-ink">{mine.filter((r) => t.match(r, now)).length}</span>
