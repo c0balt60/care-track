@@ -1,6 +1,6 @@
 # Access-control review (CMP-1, #39)
 
-We tried to read or change other users' appointments and patients across roles and clinics. Every attack is a test in [`lib/access-control.test.ts`](../lib/access-control.test.ts) or [`lib/better-auth.test.ts`](../lib/better-auth.test.ts), so a later change can't quietly reopen a hole. Run them with `pnpm exec vitest run lib/access-control.test.ts lib/better-auth.test.ts`.
+We tried to read or change other users' appointments and patients across roles and clinics. Every attack is a test in [`lib/access-control.test.ts`](../lib/access-control.test.ts) or [`lib/better-auth.test.ts`](../lib/better-auth.test.ts), so a later change can't quietly reopen a hole. Referrals have their own pass (REF-6, #88) in [`lib/referral-access.test.ts`](../lib/referral-access.test.ts). Run them all with `pnpm exec vitest run lib/access-control.test.ts lib/referral-access.test.ts lib/better-auth.test.ts`.
 
 **Result:** no attack read or changed another user's data. We found two problems, and both are fixed (see [Findings](#findings)).
 
@@ -16,6 +16,8 @@ The fixture has:
 Each test signs in as one of them and calls a **real server action** with someone else's ids. The test passes only if the database is exactly as it was afterwards: appointments, events, audit log, users, practitioners, clinics, patients and availability.
 
 Only the session (`lib/auth`) and Next's `redirect`/`revalidatePath` are faked. The database is PGlite with the real migrations.
+
+The referral pass goes one step further: only the session cookie is faked. `lib/auth` is real, so each call reads the person's role and clinic from the database, as in the app. It compares every row of every table an attack could touch. Clinic X refers P1 to clinic Y, with one referral in each status, one cancelled before it was sent and one whose appointment fell through. Clinic Z has nothing to do with them, and clinic W has only an unverified practitioner.
 
 The last group of tests is **positive controls**: the right person *can* do each thing. Without them, a broken fixture could make every "nothing changed" test pass for the wrong reason.
 
@@ -66,6 +68,15 @@ The appointment rules live in one pure function, `involves()` and `can()` in [`l
 | Y opens or changes a referral X hasn't sent yet | "Not found", the same as an unknown id | `sideOf()` gives the receiving clinic nothing until `sent_at` is set |
 | Y or an outsider looks for X's drafts or X's turn under "Needs attention" | Not listed or counted | `needingAttention()` only narrows `listReferralsFor()`, and keeps the viewer's own turn |
 | X or Y makes the other clinic's move on a referral | Refused (`forbidden`) | `allowedMoves()` lists each move with the side that may make it |
+| An unrelated clinic, or a practitioner without one, opens, moves or relinks a referral in any status | "Not found", and nothing on their lists | `sideOf()`, and the same rule in the `WHERE` of `listReferralsFor()` |
+| A practitioner or staff member who moved to another clinic uses the old clinic's referrals | "Not found" | The clinic is read from the database on every request, never remembered |
+| Y or the patient looks for a draft that was cancelled before it was sent | "Not found" | `sent_at` decides, not the status |
+| P2 opens P1's referral; P1 looks for the reason or the notes on their own | "Not found"; both are blank | `sideOf()`; `loadReferralFor()` takes them out before the page gets them |
+| A status that doesn't exist (`overdue`, `__proto__`), or one the current status doesn't lead to | Refused (`forbidden`) | Only the moves listed for that status are looked up |
+| Y links another patient's appointment, one at another clinic, a cancelled one or a past one | Refused (`appointment`), and never offered | `linkable()`, checked again with the appointment locked |
+| X adds a clinic, status, owner or sent date to the create form | Ignored: a draft from X | The clinic comes from the session, the rest from the rules |
+| X refers to its own clinic, one with nobody verified, or a specialty not offered | Refused | `referralDestinations()` lists what's allowed |
+| Patient, admin, someone signed out or staff without a clinic looks a patient up through the referral form | The same refusal whether or not the patient exists, and no audit row | Role and clinic are checked before the lookup |
 | Patient or admin changes a referral; a clinic says "haven't heard back" for the patient | Sent to login | Each action accepts only its own roles |
 | Staff create a referral with another patient's id | Refused | `patientMatching`, run again inside the transaction |
 | A practitioner without a clinic looks a patient up to refer them | Refused before the lookup | `clinicIdOf()` reads their row; no clinic grants nothing |
@@ -84,7 +95,11 @@ The appointment rules live in one pure function, `involves()` and `can()` in [`l
 - Every page under `app/(app)` starts with `requireRole()`.
 - The cron route compares `CRON_SECRET` in constant time and refuses every call when it's unset ([`lib/cron-auth.ts`](../lib/cron-auth.ts), which has its own tests).
 
+**Do the referral tests bite?** We broke 13 checks one at a time (who counts as sender, receiver or patient; hiding unsent referrals on the page and in the lists; the side filter in `allowedMoves()`; each condition of `linkable()`; blanking the reason and notes for patients) and ran `lib/referral-access.test.ts`. Every one made it fail.
+
 ## Findings
+
+The referral pass (#88) found no hole. The findings below are from the first pass.
 
 ### 1. Three changes weren't audited (fixed)
 

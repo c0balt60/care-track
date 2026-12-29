@@ -40,7 +40,7 @@ Then start Postgres, create the tables, and run the app:
 ```bash
 docker compose up -d
 pnpm db:migrate              # applies every file in drizzle/ that hasn't run yet
-pnpm db:seed                 # optional: WIPES the DB, then loads demo data + one login per role
+pnpm db:seed                 # optional: WIPES the DB, then loads demo data + a login for every role
 pnpm dev
 ```
 

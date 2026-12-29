@@ -57,10 +57,10 @@ describe("findPatients", () => {
   });
 
   it("shows only the last 4 digits of the phone", async () => {
-    await addPatient("Jordan Lee", DOB, "+1 (518) 555-0110");
-    const [found] = await findPatients("Jordan Lee", DOB);
-    expect(found.phoneLast4).toBe("0110");
-    expect(JSON.stringify(found)).not.toContain("555");
+    const id = await addPatient("Jordan Lee", DOB, "+1 (518) 555-0110");
+    // The whole object, so a field carrying more of the phone fails. (Searching its text for
+    // "555" isn't safe: a random id can contain that.)
+    expect(await findPatients("Jordan Lee", DOB)).toStrictEqual([{ id, name: "Jordan Lee", dob: DOB, hasAccount: false, phoneLast4: "0110" }]);
   });
 
   it("returns everyone who shares the name and date of birth, oldest record first, and says who has an account", async () => {
