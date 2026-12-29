@@ -90,18 +90,38 @@ function content(d: AppointmentEmailData): { subject: string; lines: string[] } 
 export function appointmentEmail(data: AppointmentEmailData): EmailContent {
   const { subject, lines } = content(data);
   const greeting = data.patientFirstName.trim() ? `Hi ${data.patientFirstName.trim()},` : "Hello,";
+  return render(subject, greeting, lines, data.url, "Sign in to see the details or make changes", "View your appointment");
+}
 
+/**
+ * To a clinic whose move it is on a referral (REF-4 #86). The same words for every referral:
+ * nothing about the patient, the other clinic, the specialty or the status.
+ */
+export const referralReminderEmail = (url: string): EmailContent =>
+  render(
+    "A referral needs your clinic's attention",
+    "Hello,",
+    [
+      "A referral is waiting for your clinic to take the next step.",
+      "Referral deadlines in CareTrack are demo settings, not medical guidance.",
+    ],
+    url,
+    "Sign in to see it",
+    "View the referral",
+  );
+
+function render(subject: string, greeting: string, lines: string[], url: string, textLink: string, htmlLink: string): EmailContent {
   const text = [
     greeting,
     ...lines,
-    `Sign in to see the details or make changes: ${data.url}`,
+    `${textLink}: ${url}`,
     "Please don't reply to this email.",
   ].join("\n\n");
 
   const html =
     `<p>${esc(greeting)}</p>` +
     lines.map((l) => `<p>${esc(l)}</p>`).join("") +
-    `<p><a href="${esc(data.url)}">View your appointment</a></p>` +
+    `<p><a href="${esc(url)}">${esc(htmlLink)}</a></p>` +
     `<p style="color:#666">Please don't reply to this email.</p>`;
 
   return { subject, text, html };

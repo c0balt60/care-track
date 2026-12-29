@@ -12,11 +12,9 @@ import { logger } from "./logger";
 
 const log = logger.child({ module: "appointment-emails" });
 
-/** Where the email's link points. BETTER_AUTH_URL is already the site's address in each environment. */
-export function appointmentLink(appointmentId: string) {
-  const base = (process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(/\/+$/, "");
-  return `${base}/appointments/${appointmentId}`;
-}
+/** A full link for an email. BETTER_AUTH_URL is already the site's address in each environment. */
+export const siteLink = (path: string) => (process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(/\/+$/, "") + path;
+export const appointmentLink = (appointmentId: string) => siteLink(`/appointments/${appointmentId}`);
 
 /** Error text can echo an address back (SMTP does), so strip anything email-shaped before logging. */
 export const scrub = (s: string) => s.replace(/\S+@\S+/g, "[email]");
