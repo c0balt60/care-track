@@ -4,6 +4,7 @@ import { PageHeader, StatusBadge } from "@/components/ui";
 import { clinicById, listAppointmentsFor, practitionersAt, type ListedAppointment } from "@/lib/appointment-lists";
 import type { ReadyViewer } from "@/lib/auth";
 import { addDays, dayKey, formatDayKey, formatTime, zoned } from "@/lib/dates";
+import ReferralAttention from "./ReferralAttention";
 
 export default async function StaffHome({ viewer }: { viewer: ReadyViewer<"staff"> }) {
     const clinic = await clinicById(viewer.clinicId);
@@ -31,6 +32,8 @@ export default async function StaffHome({ viewer }: { viewer: ReadyViewer<"staff
                 description={formatDayKey(day)}
                 actions={<Link href="/clinic/book" className="btn btn-primary">Book for a patient</Link>}
             />
+
+            <ReferralAttention viewer={viewer} />
 
             {/* ponytail: booked appointments only; open times and "Off today" can come from openSlotsFor() (lib/open-slots.ts). Staff can't book them until SCH-6 (#24). */}
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

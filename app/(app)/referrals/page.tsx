@@ -4,12 +4,13 @@ import { OverdueBadge, patientStatus, ReferralBadge } from "@/components/referra
 import { EmptyState, PageHeader, param } from "@/components/ui";
 import { requireRole } from "@/lib/auth";
 import { formatDay } from "@/lib/dates";
-import { isOverdue, needsNewAppointment } from "@/lib/referral-rules";
-import { clinicIdOf, listReferralsFor, type ListedReferral } from "@/lib/referrals";
+import { isOverdue, needsNewAppointment, type AttentionReason } from "@/lib/referral-rules";
+import { clinicIdOf, listReferralsFor, needingAttention, type ListedReferral } from "@/lib/referrals";
 
 const tabs = {
-  sent: { label: "Sent", side: "sender", empty: "No referrals from your clinic", text: "Refer a patient to another clinic and follow it here." },
-  received: { label: "Received", side: "receiver", empty: "No referrals to your clinic", text: "Referrals from other clinics show up here once they're sent." },
+  attention: { label: "Needs attention", empty: "Nothing needs attention", text: "Referrals waiting on your clinic show up here when they're overdue, declined, or their appointment fell through." },
+  sent: { label: "Sent", empty: "No referrals from your clinic", text: "Refer a patient to another clinic and follow it here." },
+  received: { label: "Received", empty: "No referrals to your clinic", text: "Referrals from other clinics show up here once they're sent." },
 } as const;
 
 export default async function Referrals({ searchParams }: PageProps<"/referrals">) {
@@ -39,31 +40,40 @@ export default async function Referrals({ searchParams }: PageProps<"/referrals"
     );
   }
 
-  const tab = param((await searchParams).tab) === "received" ? "received" : "sent";
+  const asked = param((await searchParams).tab);
+  const tab = asked === "received" || asked === "attention" ? asked : "sent";
   // ponytail: no paging, like /appointments; finished referrals add up over the years.
   const all = await listReferralsFor(viewer);
-  const list = all.filter((r) => r.side === tabs[tab].side);
+  const lists: Record<keyof typeof tabs, (ListedReferral & { reasons?: AttentionReason[] })[]> = {
+    attention: needingAttention(all, now),
+    sent: all.filter((r) => r.side === "sender"),
+    received: all.filter((r) => r.side === "receiver"),
+  };
+  const list = lists[tab];
   const create = <Link href="/referrals/new" className="btn btn-primary"><PlusIcon /> New referral</Link>;
 
   return (
     <>
       <PageHeader title="Referrals" actions={create} />
-      <nav aria-label="Sent or received" className="mb-6">
+      <nav aria-label="Referral lists" className="-mx-4 mb-6 overflow-x-auto px-4 sm:mx-0 sm:px-0">
         <ul className="flex gap-1 border-b border-line">
-          {Object.entries(tabs).map(([key, t]) => (
+          {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => (
             <li key={key}>
               <Link
                 href={`/referrals?tab=${key}`}
                 aria-current={key === tab ? "page" : undefined}
-                className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 border-transparent px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-ink"
+                className="-mb-px flex min-h-11 items-center gap-1.5 border-b-2 -outline-offset-2 border-transparent px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:border-accent aria-[current=page]:text-ink"
               >
-                {t.label}
-                <span className="rounded-full bg-sand px-1.5 text-xs text-ink">{all.filter((r) => r.side === t.side).length}</span>
+                {tabs[key].label}
+                <span className="rounded-full bg-sand px-1.5 text-xs text-ink">{lists[key].length}</span>
               </Link>
             </li>
           ))}
         </ul>
       </nav>
+      {tab === "attention" && (
+        <p className="mb-4 text-sm text-muted">Waiting on your clinic, urgent first, then the oldest due. Due dates are made-up demo settings, not medical guidance.</p>
+      )}
       {list.length ? (
         <ReferralList>{list.map((r) => <Row key={r.id} r={r} now={now} />)}</ReferralList>
       ) : (
@@ -75,7 +85,13 @@ export default async function Referrals({ searchParams }: PageProps<"/referrals"
 
 const ReferralList = ({ children }: { children: React.ReactNode }) => <ul className="space-y-3">{children}</ul>;
 
-function Row({ r, now }: { r: ListedReferral; now: Date }) {
+const reasonText: Record<AttentionReason, string> = {
+  needs_appointment: "The appointment fell through. Link a new one.",
+  declined: "The other clinic declined it. Decide what happens next.",
+  overdue: "Past its due date.",
+};
+
+function Row({ r, now }: { r: ListedReferral & { reasons?: AttentionReason[] }; now: Date }) {
   const fellThrough = needsNewAppointment(r, now);
   const forPatient = r.side === "patient";
   const other = r.side === "sender" ? `To ${r.toClinic.name}` : `From ${r.fromClinic.name}`;
@@ -106,6 +122,7 @@ function Row({ r, now }: { r: ListedReferral; now: Date }) {
               {fellThrough && " · needs a new appointment"}
             </p>
           )}
+          {r.reasons && <p className="mt-1 text-sm text-red-800">{r.reasons.map((reason) => reasonText[reason]).join(" ")}</p>}
         </>
       )}
     </li>

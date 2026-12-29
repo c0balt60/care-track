@@ -110,6 +110,25 @@ export function statusFields(status: ReferralStatus, urgency: ReferralUrgency, n
 
 export const isOverdue = (dueAt: Date | null, now = new Date()) => dueAt !== null && dueAt.getTime() < now.getTime();
 
+/** Why a referral is waiting on a clinic, in the order the reasons are shown. */
+export type AttentionReason = "needs_appointment" | "declined" | "overdue";
+
+/**
+ * "Needs attention" (REF-5 #87): why this referral is waiting on whoever acts next. Empty means
+ * it isn't. A booking that fell through counts right away, before its due time. This is the only
+ * definition: the list on /referrals and the count on the home pages both use it.
+ */
+export function attentionReasons(
+  r: { status: ReferralStatus; dueAt: Date | null; appointment: LinkedAppointment | null },
+  now = new Date(),
+): AttentionReason[] {
+  const reasons: AttentionReason[] = [];
+  if (needsNewAppointment(r, now)) reasons.push("needs_appointment");
+  if (r.status === "declined") reasons.push("declined");
+  if (isOverdue(r.dueAt, now)) reasons.push("overdue");
+  return reasons;
+}
+
 /** How long a patient waits before they can say "I haven't heard back" again on the same referral. */
 export const NOT_HEARD_BACK_DAYS = 7;
 export const notHeardBackCutoff = (now: Date) => new Date(now.getTime() - NOT_HEARD_BACK_DAYS * DAY);

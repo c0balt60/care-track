@@ -10,7 +10,7 @@ import { db } from "./db";
 import * as schema from "./db/schema";
 import { DEMO_DEADLINE_DAYS, NOT_HEARD_BACK_DAYS, type ReferralStatus } from "./referral-rules";
 import {
-  clinicIdOf, createReferral, listReferralsFor, loadReferralFor, moveReferral, referralDestinations, relinkReferral, reportNotHeardBack, type ClinicViewer,
+  clinicIdOf, createReferral, listReferralsFor, loadReferralFor, moveReferral, needingAttention, referralDestinations, relinkReferral, reportNotHeardBack, type ClinicViewer,
 } from "./referrals";
 
 vi.mock("./db", async () => {
@@ -251,6 +251,36 @@ describe("who can see a referral", () => {
     expect((await listReferralsFor(pracX)).map((r) => [r.id, r.side])).toEqual([[id, "sender"]]);
     expect((await listReferralsFor(pracY)).map((r) => [r.id, r.side])).toEqual([[id, "receiver"]]);
     expect((await listReferralsFor(alice)).map((r) => [r.id, r.side])).toEqual([[id, "patient"]]);
+  });
+});
+
+describe("needs attention", () => {
+  const listed = async (viewer: Parameters<typeof listReferralsFor>[0]) =>
+    needingAttention(await listReferralsFor(viewer), NOW).map((r) => [r.id, r.reasons]);
+
+  it("is on the list of the clinic that must act, and nobody else's", async () => {
+    const [soon, past] = [{ dueAt: later(1) }, { dueAt: later(-1) }];
+    const sender = { nextOwner: "sender" } as const;
+    const receiver = { nextOwner: "receiver" } as const;
+    const draft = await referral("draft", null, { ...past, ...sender });
+    const declined = await referral("declined", null, { ...soon, ...sender });
+    const sent = await referral("sent", null, { ...past, ...receiver, dueAt: later(-2) });
+    const broken = await referral("booked", (await appointment(alice, pracY, "cancelled")).id, { ...soon, ...receiver });
+    // Not these: nothing is late or wrong.
+    await referral("draft", null, { ...soon, ...sender });
+    await referral("accepted", null, { ...soon, ...receiver });
+    await referral("booked", (await appointment(alice, pracY)).id, { ...soon, ...receiver });
+    await referral("completed", null, { dueAt: null, nextOwner: null });
+
+    for (const v of [staffX, pracX]) expect(await listed(v), v.name).toEqual([[draft, ["overdue"]], [declined, ["declined"]]]);
+    for (const v of [staffY, pracY]) expect(await listed(v), v.name).toEqual([[sent, ["overdue"]], [broken, ["needs_appointment"]]]);
+    for (const v of [staffZ, solo, alice, bob]) expect(await listed(v), v.name).toEqual([]);
+  });
+
+  it("puts urgent ones first, then the oldest due", async () => {
+    const add = (urgency: "routine" | "urgent", days: number) => referral("sent", null, { urgency, nextOwner: "receiver", dueAt: later(days) });
+    const [r1, u1, r3, u2] = [await add("routine", -1), await add("urgent", -1), await add("routine", -3), await add("urgent", -2)];
+    expect((await listed(staffY)).map(([id]) => id)).toEqual([u2, u1, r3, r1]);
   });
 });
 
