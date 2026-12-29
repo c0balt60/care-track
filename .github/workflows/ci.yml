@@ -22,3 +22,15 @@ jobs:
       - run: pnpm exec next typegen
       - run: pnpm exec tsc --noEmit
       - run: pnpm build
+
+  # Separate from `check` so a newly published advisory doesn't look like a broken build.
+  # Reads the lockfile only, so no install. Fails on high and critical advisories.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm audit --audit-level high
