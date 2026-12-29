@@ -115,8 +115,8 @@ export type AttentionReason = "needs_appointment" | "declined" | "overdue";
 
 /**
  * "Needs attention" (REF-5 #87): why this referral is waiting on whoever acts next. Empty means
- * it isn't. A booking that fell through counts right away, though its due time is still that of
- * the old appointment. This is the only definition: the list, the home count and the reminders use it.
+ * it isn't. A booking that fell through counts right away, before its due time. This is the only
+ * definition: the list on /referrals and the count on the home pages both use it.
  */
 export function attentionReasons(
   r: { status: ReferralStatus; dueAt: Date | null; appointment: LinkedAppointment | null },

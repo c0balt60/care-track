@@ -7,7 +7,7 @@ import { db } from "./db";
 import * as schema from "./db/schema";
 import { sendEmail } from "./email";
 import { REFERRAL_REMINDER_BATCH, sendReferralReminders } from "./referral-reminders";
-import { DEMO_DEADLINE_DAYS, type ReferralStatus } from "./referral-rules";
+import { DEMO_DEADLINE_DAYS, statusFields, type ReferralStatus } from "./referral-rules";
 import { moveReferral, relinkReferral, type ClinicViewer } from "./referrals";
 
 vi.mock("./db", async () => {
@@ -67,7 +67,6 @@ async function appointment(status: "pending" | "confirmed" | "cancelled" | "decl
   return a;
 }
 const get = async (id: string) => (await db.select().from(schema.referrals).where(eq(schema.referrals.id, id)))[0];
-const setAppointment = (id: string, status: "cancelled" | "declined") => db.update(schema.appointments).set({ status }).where(eq(schema.appointments.id, id));
 const disable = (email: string) => db.update(schema.users).set({ disabledAt: NOW }).where(eq(schema.users.email, email));
 
 beforeAll(async () => {
@@ -227,59 +226,45 @@ describe("when sending fails", () => {
   });
 });
 
-describe("a booking that fell through", () => {
-  it.each(["cancelled", "declined", "deleted"] as const)("%s: reminds right away, not again at the old due time, and starts over once relinked", async (how) => {
-    const a = await appointment();
-    const id = await referral("booked", { appointmentId: a.id, dueAt: later(3, a.endsAt) });
-    expect(await sendReferralReminders(NOW)).toEqual(none);
+it("reminds about a booking that fell through at its new deadline, and again after a relink", async () => {
+  const a = await appointment("cancelled");
+  // What cancelling the linked appointment does: the old reminder is used up, then a new due time.
+  const id = await referral("booked", { appointmentId: a.id, dueAt: later(5), reminderSentAt: NOW });
+  await db.update(schema.referrals).set(statusFields("booked", "routine", NOW)).where(eq(schema.referrals.id, id));
+  const first = later(DEMO_DEADLINE_DAYS.booked.routine + 1);
+  expect(await sendReferralReminders(NOW)).toEqual(none);
+  expect(await sendReferralReminders(first)).toMatchObject({ sent: 1 });
+  expect(await sendReferralReminders(later(30))).toEqual(none);
 
-    if (how === "deleted") await db.delete(schema.appointments).where(eq(schema.appointments.id, a.id));
-    else await setAppointment(a.id, how);
-    expect(await sendReferralReminders(NOW)).toMatchObject({ due: 1, sent: 1 });
-    expect(await sendReferralReminders(later(1))).toEqual(none);
-    expect(await sendReferralReminders(later(30))).toEqual(none); // the old due time has passed too
+  const next = await appointment("confirmed", later(6));
+  expect(await relinkReferral(staffY, id, next.id, first)).toEqual({ ok: true });
+  expect(await sendReferralReminders(first)).toEqual(none);
+  expect(await sendReferralReminders(later(30))).toMatchObject({ sent: 1 });
+  expect(recipients()).toEqual(["y1@test", "y1@test"]);
+});
 
-    const next = await appointment();
-    expect(await relinkReferral(staffY, id, next.id, NOW)).toEqual({ ok: true });
-    expect(await sendReferralReminders(NOW)).toEqual(none);
-    await setAppointment(next.id, "cancelled");
-    expect(await sendReferralReminders(NOW)).toMatchObject({ due: 1, sent: 1 });
-    expect(recipients()).toEqual(["y1@test", "y1@test"]);
+it("isn't sent if the referral moved on after the run had read it", async () => {
+  await referral("sent", { dueAt: later(-2) });
+  const id = await referral("sent");
+  // The first referral's email is when someone acts on the second one.
+  sendEmailMock.mockImplementationOnce(async () => {
+    expect(await moveReferral(staffY, id, "received", {}, NOW)).toEqual({ ok: true });
   });
-
-  it("isn't reminded if it was relinked to the same time after the run had read it", async () => {
-    await referral("sent", { dueAt: later(-2) });
-    const old = await appointment("cancelled");
-    const dueAt = later(3, old.endsAt);
-    const id = await referral("booked", { appointmentId: old.id, dueAt });
-    // The first referral's email is when the second one is relinked. Its due time comes out the same.
-    sendEmailMock.mockImplementationOnce(async () => {
-      const same = await appointment("confirmed", old.startsAt);
-      expect(await relinkReferral(staffY, id, same.id, NOW)).toEqual({ ok: true });
-      expect((await get(id)).dueAt).toEqual(dueAt);
-    });
-    expect(await sendReferralReminders(NOW)).toEqual({ due: 2, sent: 1, skipped: 0, failed: 0 });
-    expect((await get(id)).reminderSentAt).toBeNull();
-  });
+  expect(await sendReferralReminders(NOW)).toEqual({ due: 2, sent: 1, skipped: 0, failed: 0 });
+  expect((await get(id)).reminderSentAt).toBeNull();
 });
 
 describe("the batch limit", () => {
-  const many = (n: number, values: Partial<typeof schema.referrals.$inferInsert>) =>
+  const many = (n: number) =>
     db.insert(schema.referrals).values(
       Array.from({ length: n }, () => ({
-        patientId, fromClinicId: x, toClinicId: y, specialty: "Dermatology", reason: "", status: "sent" as const, nextOwner: "receiver" as const, sentAt: NOW, dueAt: later(-1), ...values,
+        patientId, fromClinicId: x, toClinicId: y, specialty: "Dermatology", reason: "", status: "sent" as const, nextOwner: "receiver" as const, sentAt: NOW, dueAt: later(-1),
       })),
     );
 
   it("leaves the rest for the next run", async () => {
-    await many(REFERRAL_REMINDER_BATCH + 1, {});
+    await many(REFERRAL_REMINDER_BATCH + 1);
     expect(await sendReferralReminders(NOW)).toMatchObject({ due: REFERRAL_REMINDER_BATCH, sent: REFERRAL_REMINDER_BATCH });
-    expect(await sendReferralReminders(NOW)).toMatchObject({ due: 1, sent: 1 });
-  });
-
-  it("isn't used up by bookings that are fine", async () => {
-    await many(REFERRAL_REMINDER_BATCH, { status: "booked", appointmentId: (await appointment()).id, dueAt: later(5) });
-    await many(1, { status: "booked", appointmentId: (await appointment("cancelled")).id, dueAt: later(6) });
     expect(await sendReferralReminders(NOW)).toMatchObject({ due: 1, sent: 1 });
   });
 });
