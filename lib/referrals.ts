@@ -23,7 +23,7 @@ import { appointments, clinics, patients, practitioners, referralEvents, referra
 import { dob } from "./patient-details";
 import { patientMatching } from "./patient-lookup";
 import {
-  allowedMoves, isLive, isOpen, needsNewAppointment, notHeardBackCutoff, NOT_HEARD_BACK_DAYS, statusFields,
+  allowedMoves, attentionReasons, isLive, isOpen, needsNewAppointment, notHeardBackCutoff, NOT_HEARD_BACK_DAYS, statusFields,
   type ReferralSide, type ReferralStatus,
 } from "./referral-rules";
 import { id as idField, isId, optionalText, parse, requiredText } from "./validation";
@@ -124,6 +124,18 @@ export async function listReferralsFor(viewer: ReferralViewer) {
 }
 
 export type ListedReferral = Awaited<ReturnType<typeof listReferralsFor>>[number];
+
+/**
+ * The ones waiting on the viewer's own clinic, with the reasons why: urgent first, then the
+ * oldest due. Takes the result of listReferralsFor(), which has already left out everything the
+ * viewer may not see and sorted by due time (sort() keeps that order within each urgency).
+ */
+export const needingAttention = (list: ListedReferral[], now = new Date()) =>
+  list
+    .filter((r) => r.nextOwner === r.side)
+    .map((r) => ({ ...r, reasons: attentionReasons(r, now) }))
+    .filter((r) => r.reasons.length > 0)
+    .sort((a, b) => Number(b.urgency === "urgent") - Number(a.urgency === "urgent"));
 
 /** Upcoming appointments that could be this referral's visit: same patient, practitioner at the receiving clinic. */
 const linkable = (r: Referral, now: Date) =>

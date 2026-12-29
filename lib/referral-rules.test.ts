@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APPOINTMENT_STATUSES, REFERRAL_SIDES, REFERRAL_STATUSES } from "./db/schema";
 import {
-  allowedMoves, DEMO_DEADLINE_DAYS, isLive, isOpen, isOverdue, needsNewAppointment, statusFields, type LinkedAppointment, type ReferralStatus,
+  allowedMoves, attentionReasons, DEMO_DEADLINE_DAYS, isLive, isOpen, isOverdue, needsNewAppointment, statusFields, type LinkedAppointment, type ReferralStatus,
 } from "./referral-rules";
 
 const NOW = new Date("2030-01-07T12:00:00Z");
@@ -68,6 +68,22 @@ describe("appointments", () => {
     expect(needs("accepted", null)).toBe(false);
     expect(needs("completed", null)).toBe(false);
   });
+});
+
+it("needs attention when overdue, declined or without its appointment, and says why", () => {
+  const why = (status: ReferralStatus, dueIn: number | null, appointment: LinkedAppointment | null = null) =>
+    attentionReasons({ status, dueAt: dueIn === null ? null : inDays(dueIn), appointment }, NOW);
+  for (const status of ["draft", "sent", "received", "needs_info", "accepted"] as const) {
+    expect(why(status, 1), status).toEqual([]);
+    expect(why(status, -1), status).toEqual(["overdue"]);
+  }
+  expect(why("declined", 1)).toEqual(["declined"]);
+  expect(why("declined", -1)).toEqual(["declined", "overdue"]);
+  expect(why("booked", 1, future)).toEqual([]);
+  expect(why("booked", 1, { ...future, status: "cancelled" })).toEqual(["needs_appointment"]);
+  expect(why("booked", -1)).toEqual(["needs_appointment", "overdue"]);
+  expect(why("completed", null)).toEqual([]);
+  expect(why("cancelled", null)).toEqual([]);
 });
 
 describe("statusFields", () => {

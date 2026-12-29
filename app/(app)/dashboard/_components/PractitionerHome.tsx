@@ -8,6 +8,7 @@ import { listAppointmentsFor, practitionerById } from "@/lib/appointment-lists";
 import { allowedActions } from "@/lib/appointment-rules";
 import type { ReadyViewer } from "@/lib/auth";
 import { addDays, dayKey, formatDayKey, formatTime, formatWhen, zoned } from "@/lib/dates";
+import ReferralAttention from "./ReferralAttention";
 import StatCard from "./StatCard";
 
 export default async function PractitionerHome({ viewer }: { viewer: ReadyViewer<"practitioner"> }) {
@@ -39,6 +40,8 @@ export default async function PractitionerHome({ viewer }: { viewer: ReadyViewer
                 title={`Today · ${formatDayKey(day)}`}
                 actions={<Link href="/availability" className="btn btn-secondary">Edit hours</Link>}
             />
+
+            <ReferralAttention viewer={viewer} />
 
             {/* ponytail: "Next opening" can come back using openSlotsFor() (lib/open-slots.ts); left out of SCH-3 (#21) on purpose. */}
             <div className="grid gap-4 sm:grid-cols-2">
