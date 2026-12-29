@@ -329,6 +329,50 @@ describe("booking", () => {
   });
 });
 
+describe("when the linked appointment is called off", () => {
+  it("gives the receiving clinic a new deadline from now, and a new reminder", async () => {
+    const cancelled = await appointment(alice, pracY, "confirmed", later(20));
+    const requested = await appointment(alice, pracY, "pending", later(20));
+    const other = await appointment(alice, pracY, "confirmed", later(20));
+    const [a, b, untouched, closed] = [
+      await referral("booked", cancelled.id, { urgency: "urgent", dueAt: later(21) }),
+      await referral("booked", requested.id, { dueAt: later(23) }),
+      await referral("booked", other.id, { dueAt: later(23) }),
+      await referral("completed", cancelled.id, { dueAt: null }),
+    ];
+    await cancel(staffY, cancelled.id, "Away", NOW);
+    await decline(staffY, requested.id, null, NOW);
+    expect(await get(a)).toMatchObject({ status: "booked", nextOwner: "receiver", dueAt: later(DEMO_DEADLINE_DAYS.booked.urgent), reminderSentAt: null });
+    expect(await get(b)).toMatchObject({ dueAt: later(DEMO_DEADLINE_DAYS.booked.routine), reminderSentAt: null });
+    expect(await get(untouched)).toMatchObject({ dueAt: later(23), reminderSentAt: NOW });
+    expect(await get(closed)).toMatchObject({ status: "completed", dueAt: null });
+  });
+
+  it("reports stale when the link changes while another one is being picked", async () => {
+    const id = await referral("booked", null);
+    const [mine, theirs] = [await appointment(alice, pracY), await appointment(alice, pracY)];
+    const real = db.transaction.bind(db);
+    vi.spyOn(db, "transaction").mockImplementationOnce(((fn: (tx: unknown) => unknown) =>
+      real(async (tx) => {
+        const update = tx.update.bind(tx);
+        tx.update = ((table: never) => {
+          void tx.execute(sql`update referrals set appointment_id = ${theirs.id}`).then(() => {});
+          return update(table);
+        }) as typeof tx.update;
+        return fn(tx);
+      })) as never);
+    expect(await relinkReferral(staffY, id, mine.id, NOW)).toEqual({ ok: false, error: "stale" });
+    expect((await get(id)).appointmentId).toBe(theirs.id);
+    expect(await eventsOf(id)).toEqual([]);
+  });
+
+  it("loads only the time and status of the appointment, not what was written on it", async () => {
+    const appt = await appointment(alice, pracY);
+    const id = await referral("booked", appt.id);
+    expect(Object.keys((await loadReferralFor(staffX, id, NOW))!.appointment!).sort()).toEqual(["endsAt", "id", "startsAt", "status"]);
+  });
+});
+
 describe("rescheduling the linked appointment", () => {
   const ELEVEN = new Date("2030-01-10T11:00:00Z");
   const move = (prac: ClinicViewer, oldId: string) => bookSlot(alice, slotIdFor(practitionerIdOf(prac), ELEVEN), "Check", NOW, { rescheduleFromId: oldId });
@@ -357,6 +401,29 @@ describe("rescheduling the linked appointment", () => {
       expect(await approve(pracY, res.appointmentId, NOW)).toMatchObject({ ok: true });
       expect(await get(id)).toMatchObject({ appointmentId: res.appointmentId, dueAt: due });
       expect(await eventsOf(id)).toMatchObject([{ side: "receiver", actorRole: "practitioner" }]);
+    } finally {
+      await db.update(schema.practitioners).set({ bookingMode: "instant" }).where(eq(schema.practitioners.id, practitionerIdOf(pracY)));
+    }
+  });
+
+  it("moves the link when the old visit was cancelled before the move was approved, but not when it took place", async () => {
+    await db.update(schema.practitioners).set({ bookingMode: "approval" }).where(eq(schema.practitioners.id, practitionerIdOf(pracY)));
+    try {
+      const old = await appointment(alice, pracY);
+      const id = await referral("booked", old.id);
+      const res = await move(pracY, old.id);
+      if (!res.ok) throw new Error(res.error);
+      await cancel(staffY, old.id, "Away", NOW);
+      expect(await approve(pracY, res.appointmentId, NOW)).toMatchObject({ ok: true });
+      expect(await get(id)).toMatchObject({ appointmentId: res.appointmentId, dueAt: due });
+
+      await db.delete(schema.appointments);
+      const visited = await appointment(alice, pracY, "confirmed", later(1));
+      const second = await referral("booked", visited.id);
+      const again = await move(pracY, visited.id);
+      if (!again.ok) throw new Error(again.error);
+      expect(await approve(pracY, again.appointmentId, later(2))).toMatchObject({ ok: true });
+      expect((await get(second)).appointmentId).toBe(visited.id);
     } finally {
       await db.update(schema.practitioners).set({ bookingMode: "instant" }).where(eq(schema.practitioners.id, practitionerIdOf(pracY)));
     }
