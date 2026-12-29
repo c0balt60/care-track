@@ -1,5 +1,5 @@
 // Resets the database and fills it with the fake data in ./seed-data.ts,
-// plus one signed-in user per role. Run with `pnpm db:seed`.
+// plus one login per role and a second staff one. Run with `pnpm db:seed`.
 //
 // `pnpm db:demo` (= `pnpm db:seed --showcase`) is for the public demo (production). It runs on
 // every production deploy (vercel.json) and only replaces demo data: rows with is_demo = true,

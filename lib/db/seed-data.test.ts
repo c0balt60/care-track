@@ -12,7 +12,7 @@ const linked = (r: SeedReferral) => r.visit && { status: r.visit.status, endsAt:
 /** Everything but the dates. */
 const content = (list: SeedReferral[]) => JSON.parse(JSON.stringify(list, (_, v) => (typeof v === "string" && /^\d{4}-\d\d-\d\dT/.test(v) ? "date" : v)));
 
-describe("seeded referrals", () => {
+describe("seeded referrals", { timeout: 30_000 }, () => {
   const list = referrals(NOW);
 
   it("are 200, in every status, both urgencies, with the cases worth showing", () => {
@@ -72,7 +72,8 @@ const DAYS = [
   ...[5, 6, 7, 8, 9, 10, 11].map((d) => `2030-08-${String(d).padStart(2, "0")}T14:00:00Z`),
   "2030-03-10T05:30:00Z", "2030-03-14T12:00:00Z", "2030-11-03T04:30:00Z", "2030-11-05T04:59:00Z", "2032-02-29T23:59:00Z",
 ];
-it.each(DAYS)("histories and visits hold up when seeded at %s", (day) => {
+// About a second each here, so more than the 5s default allows on a slow CI machine.
+it.each(DAYS)("histories and visits hold up when seeded at %s", { timeout: 30_000 }, (day) => {
   const now = new Date(day);
   const list = referrals(now);
   for (const r of list) {

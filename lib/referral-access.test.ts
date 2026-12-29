@@ -197,6 +197,9 @@ const relink = (id: string, appointmentId = appt.good) => () => relinkAppointmen
 const CASES = ["draft", "dropped", "sent", "received", "needs_info", "accepted", "booked", "broken", "declined", "completed", "cancelled"] as const satisfies Case[];
 const SENT_CASES = CASES.filter((c) => c !== "draft" && c !== "dropped");
 
+// Some tests make hundreds of calls; the 5s default could run out on a slow CI machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 beforeAll(async () => {
   await migrate(db as never, { migrationsFolder: "./drizzle" });
 });
