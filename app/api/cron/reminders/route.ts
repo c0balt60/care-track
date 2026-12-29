@@ -2,6 +2,7 @@ import { sendDueReminders } from "@/lib/appointment-reminders";
 import { isCronAuthorized } from "@/lib/cron-auth";
 import { requestLogger } from "@/lib/logger";
 import { pruneRateLimits } from "@/lib/rate-limit";
+import { sendReferralReminders } from "@/lib/referral-reminders";
 import { purgeExpiredData } from "@/lib/retention";
 
 // Called by Vercel Cron (see vercel.json). Safe to call repeatedly: each reminder is
@@ -15,11 +16,26 @@ export async function GET(request: Request) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const result = await sendDueReminders();
+  // Each step runs even if an earlier one threw. A failed one is logged and makes the response a 500.
+  let failedSteps = 0;
+  async function step<T>(name: string, run: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await run();
+    } catch (err) {
+      failedSteps++;
+      log.error({ step: name, err }, "reminder cron step failed");
+    }
+  }
+
+  const reminders = await step("appointment reminders", () => sendDueReminders());
   // Housekeeping piggybacks on the daily cron (Vercel Hobby allows few): rate_limits doesn't
   // grow forever, and data past its retention period is deleted (#78, lib/retention.ts).
-  await pruneRateLimits();
-  const purged = await purgeExpiredData();
-  log.info({ ...result, purged }, "reminder cron finished");
-  return Response.json({ ...result, purged }); // counts only: no names, no addresses
+  await step("rate limits", () => pruneRateLimits());
+  const purged = await step("retention", () => purgeExpiredData());
+  // Last, so that slow emails here can't use up the function's time before the others have run.
+  const referrals = await step("referral reminders", () => sendReferralReminders());
+
+  const result = { ...reminders, purged, referrals, failedSteps };
+  log.info(result, "reminder cron finished");
+  return Response.json(result, { status: failedSteps ? 500 : 200 }); // counts only: no names, no addresses
 }
