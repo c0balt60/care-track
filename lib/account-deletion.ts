@@ -4,22 +4,25 @@
 // "Delete" here means: the login is gone, the person can't be identified, and the clinic's
 // records stay. Concretely, in one transaction:
 //   1. The patient's upcoming appointments are cancelled ("Account deleted"), freeing the slots.
+//      Their open referrals are cancelled too, and what clinics wrote on any of their
+//      referrals (the reason and the notes) is blanked.
 //   2. The patients row is anonymized, not deleted: appointments point at it and must stay
 //      (records are kept 6 years, see ./retention.ts). Name "Deleted patient", no DOB, no phone.
 //   3. The users row is deleted. Sessions and the password hash go with it (ON DELETE CASCADE),
 //      which signs them out everywhere, and the email address is free to sign up again.
 // Each step writes its audit row. The audit log keeps the user's id, which no longer points at
 // anyone, and never held their name, email or phone (patient diffs are redacted).
-import { and, eq, gt, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull } from "drizzle-orm";
 import { verifyPassword } from "better-auth/crypto";
 import { z } from "zod";
 import { audit, redactedDiff, type Executor } from "./audit";
 import { db } from "./db";
-import { accounts, appointmentEvents, appointments, patients, users } from "./db/schema";
+import { accounts, appointmentEvents, appointments, patients, referralEvents, referrals, users } from "./db/schema";
+import { isOpen, statusFields } from "./referral-rules";
 
 /** What a deleted patient is called on the clinic's appointment pages. */
 export const DELETED_PATIENT_NAME = "Deleted patient";
-/** The cancel reason the clinic sees on appointments cancelled by a deletion. */
+/** The cancel reason the clinic sees on appointments and referrals cancelled by a deletion. */
 export const ACCOUNT_DELETED = "Account deleted";
 
 /** Messages for /settings?error=. Only these keys are shown, so the URL can't inject text. */
@@ -29,7 +32,7 @@ export const accountDeletionErrors = {
 };
 
 /**
- * Cancels the user's upcoming appointments, anonymizes their patient row (if they have one)
+ * Cancels the user's upcoming appointments and open referrals, anonymizes their patient row (if they have one)
  * and deletes the user. Run inside the caller's transaction; `actorId` is who asked (the user
  * themselves, or an admin). Returns false if the user doesn't exist.
  */
@@ -61,6 +64,30 @@ export async function eraseAccount(tx: Executor, actorId: string, userId: string
       for (const a of upcoming) {
         await audit(actorId, "appointment.cancel", "appointments", a.id, { status: { from: a.status, to: "cancelled" } }, tx);
       }
+    }
+
+    // Locked first, so a clinic changing one of them at this moment waits, then finds it cancelled.
+    const theirs = await tx
+      .select({ id: referrals.id, status: referrals.status, urgency: referrals.urgency })
+      .from(referrals)
+      .where(eq(referrals.patientId, patient.id))
+      .orderBy(referrals.id)
+      .for("update");
+    if (theirs.length) {
+      // Closed ones too: a reason or a note can name the person or describe them.
+      await tx.update(referrals).set({ reason: "" }).where(eq(referrals.patientId, patient.id));
+      await tx
+        .update(referralEvents)
+        .set({ note: null })
+        .where(and(inArray(referralEvents.referralId, theirs.map((r) => r.id)), isNotNull(referralEvents.note)));
+    }
+    for (const r of theirs.filter((r) => isOpen(r.status))) {
+      await tx.update(referrals).set(statusFields("cancelled", r.urgency, now)).where(eq(referrals.id, r.id));
+      await tx.insert(referralEvents).values({
+        referralId: r.id, type: "status_changed", fromStatus: r.status, toStatus: "cancelled",
+        actorUserId: userId, actorRole: "patient", side: "patient", note: ACCOUNT_DELETED, at: now,
+      });
+      await audit(actorId, "referral.cancel", "referrals", r.id, { status: { from: r.status, to: "cancelled" } }, tx);
     }
 
     const anonymous = { name: DELETED_PATIENT_NAME, dob: null, phone: null };

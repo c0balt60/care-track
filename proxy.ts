@@ -43,6 +43,7 @@ export const config = {
     "/book/:path*",
     "/clinic/:path*",
     "/dashboard/:path*",
+    "/referrals/:path*",
     "/settings/:path*",
   ],
 };

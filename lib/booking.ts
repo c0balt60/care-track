@@ -13,6 +13,7 @@ import { audit, type Executor } from "./audit";
 import { addDays, dayKey } from "./dates";
 import { db } from "./db";
 import { appointmentEvents, appointments, availabilityExceptions, availabilityRules, clinics, patients, practitioners } from "./db/schema";
+import { moveReferralLinks } from "./referrals";
 import { generateSlots } from "./slots";
 import { id, isId, parse, requiredText } from "./validation";
 import { z } from "zod";
@@ -218,6 +219,12 @@ export async function bookSlot(
         })
         .returning({ id: appointments.id });
 
+      // A referral booked into the old time follows the patient to the new one. In approval mode
+      // the old one still stands, and approve() does this once the request is accepted.
+      if (rescheduleFromId && status === "confirmed") {
+        await moveReferralLinks(tx, rescheduleFromId, { id: appt.id, endsAt: slot.end }, actorUserId, "patient", now);
+      }
+
       await tx.insert(appointmentEvents).values(
         [
           { appointmentId: appt.id, type: "booked" as const, actorUserId, actorRole: actor.role },
@@ -324,7 +331,8 @@ async function checkReschedule(
 /**
  * Cancels the appointment a reschedule replaces, with a "rescheduled" event and
  * an audit row. It counts as cancelled by the patient, who asked for the move,
- * even when a practitioner's approval is what triggers it.
+ * even when a practitioner's approval is what triggers it. The caller then moves any referral
+ * link with moveReferralLinks(), since here the new appointment may not exist yet.
  *
  * Returns false (and changes nothing) if the old appointment is no longer a
  * confirmed, upcoming one, e.g. the clinic cancelled it while the request waited.

@@ -94,6 +94,27 @@ describe("purgeExpiredData", () => {
     expect(await ids(db.select().from(schema.appointments))).toEqual([paid]);
   });
 
+  it(`deletes closed referrals whose last event is over ${RETENTION.referralYears} years old, with their history`, async () => {
+    const clinic = { name: "C", address: "1 Main St", city: "Troy, NY", phone: "555-0100", timeZone: "UTC" };
+    const [from, to] = await db.insert(schema.clinics).values([clinic, clinic]).returning();
+    const closed = async (status: "completed" | "cancelled" | "declined", lastEvent: number) => {
+      const [r] = await db
+        .insert(schema.referrals)
+        .values({ patientId, fromClinicId: from.id, toClinicId: to.id, specialty: "S", reason: "R", status, createdAt: ago(9) })
+        .returning();
+      await db.insert(schema.referralEvents).values([{ referralId: r.id, type: "created", at: ago(9) }, { referralId: r.id, type: "status_changed", at: ago(lastEvent) }]);
+      return r.id;
+    };
+    const old = RETENTION.referralYears + 1;
+    await closed("completed", old);
+    await closed("cancelled", old);
+    const kept = [await closed("completed", RETENTION.referralYears - 1), await closed("declined", old)]; // declined is still open
+
+    expect(await purgeExpiredData()).toMatchObject({ referrals: 2 });
+    expect((await ids(db.select().from(schema.referrals))).sort()).toEqual(kept.sort());
+    expect(await db.select().from(schema.referralEvents)).toHaveLength(4);
+  });
+
   it(`deletes audit rows over ${RETENTION.auditLogYears} years old, and keeps newer ones`, async () => {
     await auditRowFrom(RETENTION.auditLogYears + 1);
     const recent = await auditRowFrom(RETENTION.auditLogYears - 1);
@@ -105,7 +126,7 @@ describe("purgeExpiredData", () => {
   it("is safe to run again", async () => {
     await appointmentEnded(RETENTION.appointmentYears + 1);
     await purgeExpiredData();
-    expect(await purgeExpiredData()).toEqual({ sessions: 0, verifications: 0, appointments: 0, auditRows: 0 });
+    expect(await purgeExpiredData()).toEqual({ sessions: 0, verifications: 0, appointments: 0, referrals: 0, auditRows: 0 });
   });
 });
 

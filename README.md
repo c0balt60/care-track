@@ -28,7 +28,7 @@ How we check the app's privacy and security is in [docs/compliance-checklist.md]
 
 ## How we use AI
 
-AI agents may write front-end code, tooling, tests, and docs, and must explain how they built it so the team understands the system. They don't write backend code. The full rules are in [AGENTS.md](AGENTS.md).
+AI agents may write code, tests, and docs, and must explain how they built it so the team understands the system. Backend changes also need a write-up covering the data flow, access checks, data changes, and how to verify them. The full rules are in [AGENTS.md](AGENTS.md).
 
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 

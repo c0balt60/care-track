@@ -54,6 +54,8 @@ const { bookAppointment, bookForPatient, lookupPatient } = await import("@/app/(
 const { removeException } = await import("@/app/(app)/availability/actions");
 const { removePractitioner, updateClinicProfile } = await import("@/app/(app)/clinic/actions");
 const { deleteMyAccount, updatePatientDetails, updatePractitionerProfile } = await import("@/app/(app)/settings/actions");
+const referralActions = await import("@/app/(app)/referrals/actions");
+const { loadReferralFor } = await import("@/lib/referrals");
 const adminActions = await import("@/app/(app)/admin/actions");
 const adminPractitionerActions = await import("@/app/(app)/admin/practitioners/actions");
 const { loadAppointmentFor } = await import("@/lib/appointments");
@@ -61,7 +63,7 @@ const { listAppointmentsFor } = await import("@/lib/appointment-lists");
 const { openSlotsFor } = await import("@/lib/open-slots");
 
 // ---- Fixture ----
-type Ids = Record<"x" | "y" | "pracA" | "pracB" | "p1" | "p2" | "pendingA" | "confirmedA" | "confirmedB", string>;
+type Ids = Record<"x" | "y" | "pracA" | "pracB" | "p1" | "p2" | "pendingA" | "confirmedA" | "confirmedB" | "draftXY" | "sentXY", string>;
 type Users = Record<"patient1" | "patient2" | "pracA" | "pracB" | "staffX" | "staffY" | "admin", string>;
 let id: Ids;
 let user: Users;
@@ -130,7 +132,14 @@ async function build() {
     ])
     .returning({ id: schema.appointments.id });
 
-  id = { x: x.id, y: y.id, pracA: a.id, pracB: b.id, p1: p1.id, p2: p2.id, pendingA: pendingA.id, confirmedA: confirmedA.id, confirmedB: confirmedB.id };
+  // Two referrals for P1 from X to Y: a draft Y mustn't know about, and one it has.
+  const refer = { patientId: p1.id, fromClinicId: x.id, toClinicId: y.id, specialty: "Family medicine", reason: "Checkup" };
+  const [draftXY, sentXY] = await db
+    .insert(schema.referrals)
+    .values([refer, { ...refer, status: "sent" as const, nextOwner: "receiver" as const, sentAt: new Date() }])
+    .returning({ id: schema.referrals.id });
+
+  id = { draftXY: draftXY.id, sentXY: sentXY.id, x: x.id, y: y.id, pracA: a.id, pracB: b.id, p1: p1.id, p2: p2.id, pendingA: pendingA.id, confirmedA: confirmedA.id, confirmedB: confirmedB.id };
 }
 
 /** Everything an attack could change. rate_limits is left out: booking counts attempts on purpose. */
@@ -139,6 +148,8 @@ async function snapshot() {
   return {
     appointments: await db.select({ id: t.appointments.id, status: t.appointments.status, startsAt: t.appointments.startsAt }).from(t.appointments).orderBy(t.appointments.id),
     events: (await db.select().from(t.appointmentEvents)).length,
+    referrals: await db.select().from(t.referrals).orderBy(t.referrals.id),
+    referralEvents: (await db.select().from(t.referralEvents)).length,
     audit: await db.select({ action: t.auditLog.action, entityId: t.auditLog.entityId }).from(t.auditLog),
     users: await db.select({ id: t.users.id, role: t.users.role, disabledAt: t.users.disabledAt, name: t.users.name }).from(t.users).orderBy(t.users.id),
     practitioners: await db.select({ id: t.practitioners.id, clinicId: t.practitioners.clinicId, verifiedAt: t.practitioners.verifiedAt, bio: t.practitioners.bio, credentials: t.practitioners.credentials }).from(t.practitioners).orderBy(t.practitioners.id),
@@ -182,7 +193,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   // audit_log is append-only; the trigger is switched off only to reset this in-memory test DB.
   await db.execute(sql`alter table audit_log disable trigger user`);
-  await db.execute(sql`truncate audit_log, rate_limits, appointment_events, appointments, availability_exceptions, availability_rules, clinic_staff, practitioners, patients, clinics, sessions, accounts, users cascade`);
+  await db.execute(sql`truncate audit_log, rate_limits, referral_events, referrals, appointment_events, appointments, availability_exceptions, availability_rules, clinic_staff, practitioners, patients, clinics, sessions, accounts, users cascade`);
   await db.execute(sql`alter table audit_log enable trigger user`);
   await build();
 });
@@ -300,6 +311,68 @@ describe("staff booking for a patient", () => {
   });
 });
 
+// REF-3 #85. X refers P1 to Y.
+describe("referrals", () => {
+  const { changeReferralStatus, createReferralDraft, lookupReferralPatient, notHeardBack, relinkAppointment } = referralActions;
+  const note = () => form({ note: "Hm" });
+  const p1 = { name: "P One", dob: "1990-01-01" };
+
+  it("the receiving clinic can't open or change a draft, and it looks like any unknown id", async () => {
+    for (const who of ["staffY", "pracB", "patient1"] as const) expect(await loadReferralFor(as[who]() as never, id.draftXY), who).toBeNull();
+    expect(await expectNoChange("staffY", () => changeReferralStatus(id.draftXY, "sent", note()))).toBe(`/referrals/${id.draftXY}`);
+    const unknown = "00000000-0000-4000-8000-000000000000";
+    expect(await expectNoChange("staffY", () => changeReferralStatus(unknown, "sent", note()))).toBe(`/referrals/${unknown}`);
+  });
+
+  it("neither clinic can make the other's moves", async () => {
+    expect(await expectNoChange("staffX", () => changeReferralStatus(id.sentXY, "received", note()))).toBe(`/referrals/${id.sentXY}?error=forbidden`);
+    expect(await expectNoChange("pracB", () => changeReferralStatus(id.sentXY, "cancelled", note()))).toBe(`/referrals/${id.sentXY}?error=forbidden`);
+  });
+
+  it("patients and admins can't change a referral, and clinics can't speak for the patient", async () => {
+    for (const who of ["patient1", "patient2", "admin"] as const) {
+      expect(await expectNoChange(who, () => changeReferralStatus(id.sentXY, "cancelled", note())), who).toMatch(/^\/login\?next=/);
+      expect(await expectNoChange(who, () => relinkAppointment(id.sentXY, form({ appointmentId: id.confirmedB }))), who).toMatch(/^\/login\?next=/);
+    }
+    for (const who of ["staffX", "pracB", "admin"] as const) {
+      expect(await expectNoChange(who, () => notHeardBack(id.sentXY)), who).toMatch(/^\/login\?next=/);
+    }
+    expect(await expectNoChange("patient2", () => notHeardBack(id.sentXY))).toBe(`/referrals/${id.sentXY}`);
+  });
+
+  it("admins and other patients can't open one", async () => {
+    for (const who of ["patient2", "admin"] as const) expect(await loadReferralFor(as[who]() as never, id.sentXY), who).toBeNull();
+  });
+
+  it("only clinics look patients up or create, and an edited patient id is refused", async () => {
+    const draft = (patientId: string) => form({ ...p1, patientId, to: `${id.y}:Family medicine`, urgency: "routine", reason: "Hi" });
+    const before = await snapshot();
+    for (const who of ["patient1", "admin"] as const) {
+      session.viewer = as[who]();
+      expect((await lookupReferralPatient({}, form(p1))).error, who).toMatch(/belong to a clinic/);
+      expect((await createReferralDraft({}, draft(id.p1))).error, who).toMatch(/belong to a clinic/);
+    }
+    // P2's id, sent with P1's details.
+    session.viewer = as.staffX();
+    expect(await createReferralDraft({}, draft(id.p2))).toMatchObject({ error: expect.stringMatching(/doesn't match/), values: { reason: "Hi" } });
+    // A practitioner who isn't at a clinic any more.
+    await db.update(schema.practitioners).set({ clinicId: null }).where(eq(schema.practitioners.id, id.pracA));
+    session.viewer = as.pracA();
+    expect((await lookupReferralPatient({}, form(p1))).error).toMatch(/belong to a clinic/);
+    await db.update(schema.practitioners).set({ clinicId: id.x }).where(eq(schema.practitioners.id, id.pracA));
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it("the referral lookup shares its limit with the booking lookup", async () => {
+    session.viewer = as.staffX();
+    const nobody = form({ name: "No Body", dob: "1990-01-01" });
+    for (let i = 0; i < 15; i++) await lookupPatient({}, nobody);
+    for (let i = 0; i < 15; i++) expect((await lookupReferralPatient({}, nobody)).error).toBeUndefined();
+    expect((await lookupReferralPatient({}, nobody)).error).toMatch(/Too many/);
+    expect((await lookupPatient({}, nobody)).error).toMatch(/Too many/);
+  });
+});
+
 describe("availability", () => {
   it("a practitioner can't remove another practitioner's exception", async () => {
     await expectNoChange("pracB", () => removeException(form({ date: EXCEPTION_DAY })));
@@ -395,6 +468,20 @@ describe("the right person can still do it, and it's audited", () => {
     expect(await attempt("staffY", () => updateClinicProfile(form(profile)))).toBe("/clinic?notice=saved");
     expect(await attempt("staffY", () => removePractitioner(form({ practitionerId: id.pracB })))).toBe("/clinic?notice=removed");
     expect(await actions()).toEqual(["clinic.update", "practitioner.leave_clinic"]);
+  });
+
+  it("a practitioner can look a patient up and refer them, and both clinics can move it along", async () => {
+    session.viewer = as.pracA();
+    const found = await referralActions.lookupReferralPatient({}, form({ name: "p one", dob: "1990-01-01" }));
+    expect(found.matches?.map((m) => m.id)).toEqual([id.p1]);
+    const where = await attempt("pracA", () =>
+      referralActions.createReferralDraft({}, form({ patientId: id.p1, name: "P One", dob: "1990-01-01", to: `${id.y}:Family medicine`, urgency: "urgent", reason: "Hi" })),
+    );
+    const newId = where.match(/^\/referrals\/([0-9a-f-]+)\?notice=created$/)![1];
+    expect(await attempt("staffX", () => referralActions.changeReferralStatus(newId, "sent", form({})))).toBe(`/referrals/${newId}?notice=sent`);
+    expect(await attempt("staffY", () => referralActions.changeReferralStatus(newId, "received", form({})))).toBe(`/referrals/${newId}?notice=received`);
+    expect(await attempt("patient1", () => referralActions.notHeardBack(newId))).toBe(`/referrals/${newId}?notice=reported`);
+    expect(await actions()).toEqual(["patient.lookup", "referral.create", "referral.send", "referral.receive", "referral.not_heard_back"]);
   });
 
   it("a practitioner can edit their own profile", async () => {

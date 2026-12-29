@@ -103,6 +103,38 @@ describe("deleteOwnAccount", () => {
     expect(trail).not.toMatch(/Jordan|jordan@test|555-0110|1990-04-12/);
   });
 
+  it("cancels their open referrals and blanks what clinics wrote on all of them", async () => {
+    const clinic = { name: "C", address: "1 Main St", city: "Troy, NY", phone: "555-0100", timeZone: "UTC" };
+    const [from, to] = await db.insert(schema.clinics).values([clinic, clinic]).returning();
+    const [bob] = await db.select().from(schema.patients).where(eq(schema.patients.name, "Bob Other"));
+    const refer = async (patientId: string, status: (typeof schema.REFERRAL_STATUSES)[number]) => {
+      const [r] = await db
+        .insert(schema.referrals)
+        .values({ patientId, fromClinicId: from.id, toClinicId: to.id, specialty: "S", reason: "Jordan Lee has a rash", status, dueAt: NOW })
+        .returning();
+      await db.insert(schema.referralEvents).values({ referralId: r.id, type: "status_changed", toStatus: status, note: "Call Jordan", at: new Date("2030-01-01") });
+      return r.id;
+    };
+    const open = [await refer(jordan.patientId, "draft"), await refer(jordan.patientId, "booked"), await refer(jordan.patientId, "declined")];
+    const done = await refer(jordan.patientId, "completed");
+    const bobs = await refer(bob.id, "sent");
+    const load = async (id: string) => (await db.select().from(schema.referrals).where(eq(schema.referrals.id, id)))[0];
+    const events = (id: string) => db.select().from(schema.referralEvents).where(eq(schema.referralEvents.referralId, id)).orderBy(schema.referralEvents.seq);
+
+    expect(await deleteOwnAccount(jordan.userId, PASSWORD, NOW)).toEqual({ ok: true });
+
+    for (const id of open) {
+      expect(await load(id)).toMatchObject({ status: "cancelled", nextOwner: null, dueAt: null, reason: "" });
+      expect((await events(id)).map((e) => e.note)).toEqual([null, ACCOUNT_DELETED]);
+      expect((await events(id))[1]).toMatchObject({ toStatus: "cancelled", side: "patient", actorUserId: null });
+    }
+    expect(await load(done)).toMatchObject({ status: "completed", reason: "" });
+    expect((await events(done)).map((e) => e.note)).toEqual([null]);
+    expect(await load(bobs)).toMatchObject({ status: "sent", reason: "Jordan Lee has a rash" });
+    expect((await events(bobs)).map((e) => e.note)).toEqual(["Call Jordan"]);
+    expect((await auditActions()).filter((a) => a === "referral.cancel")).toHaveLength(3);
+  });
+
   it("frees the email to sign up again, and the front desk can no longer look them up", async () => {
     await deleteOwnAccount(jordan.userId, PASSWORD, NOW);
     await expect(db.insert(schema.users).values({ email: "jordan@test", name: "Jordan Again", role: "patient" })).resolves.toBeDefined();

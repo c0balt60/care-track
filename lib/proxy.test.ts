@@ -11,7 +11,7 @@ function visit(path: string, cookie?: string) {
 }
 
 describe("proxy: signed-out redirect", () => {
-  it.each(["/dashboard", "/appointments", "/appointments/a1", "/availability", "/book/rivera_123", "/clinic", "/clinic/book", "/settings"])(
+  it.each(["/dashboard", "/appointments", "/appointments/a1", "/availability", "/book/rivera_123", "/clinic", "/clinic/book", "/referrals", "/referrals/r1", "/settings"])(
     "sends a signed-out visitor on %s to /login with next",
     (path) => {
       const res = visit(path);
@@ -48,7 +48,7 @@ describe("proxy: signed-out redirect", () => {
 describe("proxy: matcher", () => {
   const matches = (url: string) => unstable_doesMiddlewareMatch({ config, url });
 
-  it.each(["/dashboard", "/appointments/a1", "/book/x", "/clinic/book", "/settings", "/api/auth/session"])("runs on %s", (url) => {
+  it.each(["/dashboard", "/appointments/a1", "/book/x", "/clinic/book", "/referrals", "/referrals/new", "/referrals/r1", "/settings", "/api/auth/session"])("runs on %s", (url) => {
     expect(matches(url)).toBe(true);
   });
 

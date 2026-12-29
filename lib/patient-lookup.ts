@@ -45,8 +45,8 @@ export async function lookupPatients(staffUserId: string, name: string, dob: str
  * looked up. The booking form sends all three back, so a form edited to carry some other
  * patient's id is refused rather than booked.
  */
-export async function patientMatching(id: string, name: string, dob: string) {
-  const [row] = await db
+export async function patientMatching(id: string, name: string, dob: string, executor: Executor = db) {
+  const [row] = await executor
     .select({ id: patients.id, userId: patients.userId })
     .from(patients)
     .where(and(eq(patients.id, id), sameName(name), eq(patients.dob, dob)))

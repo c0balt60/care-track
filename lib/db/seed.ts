@@ -3,7 +3,8 @@
 //
 // `pnpm db:demo` (= `pnpm db:seed --showcase`) is for the public demo (production). It runs on
 // every production deploy (vercel.json) and only replaces demo data: rows with is_demo = true,
-// every appointment with a demo practitioner or demo patient, and the demo patient login.
+// every appointment with a demo practitioner or demo patient, every referral for a demo patient
+// or to or from a demo clinic, and the demo patient login.
 // Real users, practitioners and their appointments are left alone. It creates only the patient
 // login, so no practitioner, staff or admin account with a known password exists there.
 import { createHash } from "node:crypto";
@@ -112,7 +113,7 @@ async function main() {
   const pool = new Pool({ connectionString: url });
   const db = drizzle(pool, { schema });
  
-  await db.transaction(async (tx) => {
+  const refresh = () => db.transaction(async (tx) => {
     if (showcase) {
       // Remove the previous demo, and nothing else. Appointments go first (payments and
       // appointments block deleting their practitioner or patient); this includes bookings
@@ -123,6 +124,14 @@ async function main() {
            OR patient_id IN (SELECT id FROM patients WHERE is_demo)`;
       await tx.execute(sql`DELETE FROM payments WHERE appointment_id IN (${demoAppointments})`);
       await tx.execute(sql`DELETE FROM appointments WHERE id IN (${demoAppointments})`);
+      // Referrals block deleting their patient and both clinics, so they go before those. After
+      // appointments, because the app locks them in that order: the other way round deadlocks
+      // with a visitor who is booking a referral right now.
+      await tx.execute(sql`
+        DELETE FROM referrals
+        WHERE patient_id IN (SELECT id FROM patients WHERE is_demo)
+           OR from_clinic_id IN (SELECT id FROM clinics WHERE is_demo)
+           OR to_clinic_id IN (SELECT id FROM clinics WHERE is_demo)`);
       await tx.execute(sql`DELETE FROM practitioners WHERE is_demo`);
       await tx.execute(sql`DELETE FROM clinics WHERE is_demo`);
       await tx.execute(sql`DELETE FROM patients WHERE is_demo`);
@@ -132,7 +141,7 @@ async function main() {
     } else {
       // Start clean so the seed can be re-run any time.
       await tx.execute(sql`
-        TRUNCATE payments, appointment_events, appointments, availability_exceptions,
+        TRUNCATE referral_events, referrals, payments, appointment_events, appointments, availability_exceptions,
           availability_rules, clinic_staff, practitioners, patients, clinics,
           sessions, accounts, verifications, users
         RESTART IDENTITY CASCADE
@@ -255,6 +264,20 @@ async function main() {
     console.log("Log in as:", usersToSeed.map((u) => `${u.key} → ${u.email}`).join(", "), `(password: ${SEED_PASSWORD})`);
   });
  
+  // The live site keeps taking bookings and referrals while a deploy refreshes the demo. One that
+  // lands midway can block a delete (23503, or 23001 from Postgres 18 on) or deadlock with it
+  // (40P01). Everything rolled back, so starting over is safe, and better than failing the deploy.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await refresh();
+      break;
+    } catch (err) {
+      const code = (err as { cause?: { code?: string } }).cause?.code ?? (err as { code?: string }).code;
+      if (attempt === 5 || !["40P01", "23503", "23001"].includes(code ?? "")) throw err;
+      console.warn(`Demo data was in use (${code}), trying again.`);
+    }
+  }
+
   await pool.end();
 }
  
